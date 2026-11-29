@@ -1,0 +1,4 @@
+run_id,scenario,initial_crawlers,surviving_crawlers,failed_node,takeover_node,books_submitted,books_completed,total_retries,takeover_recovery_ms,duplicate_source_downloads,sha256_verified_books,corrupted_books_detected,permanent_data_loss
+run-20261129-192524-fault-1-node-crash,1_node_crash_mid_ingestion,2,1,node-1,node-2,12,12,1,50,0,12,0,0
+run-20261129-192524-fault-transient-retries,transient_failures_automatic_retries,1,1,none,node-1,9,9,3,313,0,9,0,0
+run-20261129-192524-fault-integrity-audit,sha256_corruption_detection_audit,1,1,disk_corruption_4003,node-1,6,5,0,5,0,5,1,0

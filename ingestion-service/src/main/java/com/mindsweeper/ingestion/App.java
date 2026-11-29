@@ -1,27 +1,79 @@
 package com.mindsweeper.ingestion;
 
 import com.google.gson.Gson;
+import com.google.gson.JsonObject;
+import com.google.gson.JsonParser;
+import com.mindsweeper.ingestion.cluster.HttpPeerClient;
+import com.mindsweeper.ingestion.cluster.PeerClient;
+import com.mindsweeper.ingestion.messaging.ActiveMqConfig;
+import com.mindsweeper.ingestion.messaging.ActiveMqTaskWorker;
+import com.mindsweeper.ingestion.messaging.MessagingGateway;
+import com.mindsweeper.ingestion.messaging.NoOpMessagingGateway;
+import com.mindsweeper.ingestion.messaging.PipelineEventMessage;
+import com.mindsweeper.ingestion.storage.BookBundle;
+import com.mindsweeper.ingestion.storage.IngestionStore;
+import com.mindsweeper.ingestion.storage.IntegrityResult;
+import com.mindsweeper.ingestion.worker.TaskRecord;
+import com.mindsweeper.ingestion.worker.TaskRegistry;
+import com.mindsweeper.ingestion.worker.WorkerContext;
 import io.javalin.Javalin;
 import io.javalin.http.Context;
 
 import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.NoSuchFileException;
 import java.nio.file.Path;
+import java.util.List;
 import java.util.Map;
-import java.util.concurrent.ConcurrentHashMap;
+import java.util.Objects;
 
 public class App {
 
     private static final Gson JSON = new Gson();
 
-    private final IngestionStore store;
-    private final BookDownloader downloader;
-
-    private final ConcurrentHashMap<Integer, Object> locks =
-            new ConcurrentHashMap<>();
+    private final IngestionCoordinator coordinator;
+    private final MessagingGateway messagingGateway;
+    private final boolean activemqRequired;
 
     public App(IngestionStore store, BookDownloader downloader) {
-        this.store = store;
-        this.downloader = downloader;
+        this(
+                createDefaultCoordinator(store, downloader),
+                new NoOpMessagingGateway(),
+                false
+        );
+    }
+
+    public App(
+            IngestionCoordinator coordinator,
+            MessagingGateway messagingGateway
+    ) {
+        this(coordinator, messagingGateway, false);
+    }
+
+    public App(
+            IngestionCoordinator coordinator,
+            MessagingGateway messagingGateway,
+            boolean activemqRequired
+    ) {
+        this.coordinator = Objects.requireNonNull(coordinator);
+        this.messagingGateway = Objects.requireNonNull(messagingGateway);
+        this.activemqRequired = activemqRequired;
+    }
+
+    private static IngestionCoordinator createDefaultCoordinator(
+            IngestionStore store,
+            BookDownloader downloader
+    ) {
+        WorkerContext workerContext = WorkerContext.fromEnvironment();
+        TaskRegistry taskRegistry = new TaskRegistry(workerContext);
+        PeerClient peerClient = new HttpPeerClient(List.of());
+        return new IngestionCoordinator(
+                store,
+                downloader,
+                workerContext,
+                taskRegistry,
+                peerClient
+        );
     }
 
     public Javalin createServer() {
@@ -30,19 +82,62 @@ public class App {
                 config.http.defaultContentType = "application/json"
         );
 
+        IngestionStore store = coordinator.store();
+        WorkerContext workerContext = coordinator.workerContext();
+        TaskRegistry taskRegistry = coordinator.taskRegistry();
+
         app.get("/status", ctx ->
                 json(ctx, 200, Map.of(
                         "service", "ingestion",
-                        "status", "running"
+                        "status", "running",
+                        "worker_id", workerContext.workerId(),
+                        "node_id", workerContext.nodeId(),
+                        "role", workerContext.currentRole(),
+                        "ingestion_active", workerContext.isIngestionActive()
                 ))
         );
+
+        app.get("/health", ctx ->
+                json(ctx, 200, Map.of(
+                        "service", "ingestion",
+                        "status", "UP",
+                        "worker_id", workerContext.workerId(),
+                        "node_id", workerContext.nodeId(),
+                        "role", workerContext.currentRole(),
+                        "ingestion_active", workerContext.isIngestionActive(),
+                        "activemq_connected", messagingGateway.isConnected(),
+                        "activemq_consuming", messagingGateway.isConsuming()
+                ))
+        );
+
+        app.get("/ready", ctx -> {
+            boolean roleReady = workerContext.isIngestionActive();
+            boolean storageReady = isStorageWritable(store);
+            boolean brokerReady = !activemqRequired
+                    || messagingGateway.isConnected();
+
+            boolean ready = roleReady && storageReady && brokerReady;
+
+            json(ctx, ready ? 200 : 503, Map.of(
+                    "service", "ingestion",
+                    "status", ready ? "READY" : "NOT_READY",
+                    "ready", ready,
+                    "worker_id", workerContext.workerId(),
+                    "node_id", workerContext.nodeId(),
+                    "role_active", roleReady,
+                    "storage_writable", storageReady,
+                    "broker_connected", brokerReady
+            ));
+        });
 
         app.get("/ingest/list", ctx -> {
             var ids = store.list();
 
             json(ctx, 200, Map.of(
                     "count", ids.size(),
-                    "books", ids
+                    "books", ids,
+                    "worker_id", workerContext.workerId(),
+                    "node_id", workerContext.nodeId()
             ));
         });
 
@@ -53,14 +148,95 @@ public class App {
         app.get("/ingest/status/{book_id}", ctx -> {
 
             int id = parseId(ctx.pathParam("book_id"));
+            boolean complete = store.isComplete(id);
 
-            String status = store.isComplete(id)
+            String status = complete
                     ? "available"
                     : "not_available";
 
             json(ctx, 200, Map.of(
                     "book_id", id,
-                    "status", status
+                    "status", status,
+                    "worker_id", workerContext.workerId(),
+                    "node_id", workerContext.nodeId()
+            ));
+        });
+
+        app.get("/ingest/verify/{book_id}", ctx -> {
+            int id = parseId(ctx.pathParam("book_id"));
+            IntegrityResult result = store.verify(id);
+            json(ctx, 200, result);
+        });
+
+        app.get("/ingest/verify", ctx -> {
+            List<IntegrityResult> results = store.verifyAll();
+            long validCount = results.stream()
+                    .filter(IntegrityResult::valid)
+                    .count();
+            long invalidCount = results.size() - validCount;
+
+            json(ctx, 200, Map.of(
+                    "worker_id", workerContext.workerId(),
+                    "node_id", workerContext.nodeId(),
+                    "total", results.size(),
+                    "valid_count", validCount,
+                    "invalid_count", invalidCount,
+                    "all_valid", invalidCount == 0,
+                    "results", results
+            ));
+        });
+
+        app.get("/ingest/books/{book_id}/bundle", ctx -> {
+            int id = parseId(ctx.pathParam("book_id"));
+            try {
+                BookBundle bundle = store.readBundle(id);
+                json(ctx, 200, bundle);
+            } catch (NoSuchFileException e) {
+                json(ctx, 404, Map.of(
+                        "error", "book_not_found",
+                        "book_id", id
+                ));
+            }
+        });
+
+        app.put("/ingest/books/{book_id}/replica", ctx -> {
+            int id = parseId(ctx.pathParam("book_id"));
+            BookBundle bundle = JSON.fromJson(ctx.body(), BookBundle.class);
+
+            if (bundle == null || bundle.bookId() != id) {
+                throw new IllegalArgumentException(
+                        "Bundle bookId does not match path book_id"
+                );
+            }
+
+            try {
+                Path path = coordinator.receiveReplica(bundle);
+                json(ctx, 200, Map.of(
+                        "book_id", id,
+                        "status", "replicated",
+                        "worker_id", workerContext.workerId(),
+                        "node_id", workerContext.nodeId(),
+                        "path", path.toString(),
+                        "body_sha256", bundle.manifest().bodySha256()
+                ));
+            } catch (IOException e) {
+                json(ctx, 422, Map.of(
+                        "error", "invalid_replica",
+                        "message", e.getMessage()
+                ));
+            }
+        });
+
+        app.post("/ingest/queue/{book_id}", ctx -> {
+            int id = parseId(ctx.pathParam("book_id"));
+            String taskId = messagingGateway.enqueueIngestionTask(id);
+
+            json(ctx, 202, Map.of(
+                    "book_id", id,
+                    "task_id", taskId,
+                    "status", "queued",
+                    "worker_id", workerContext.workerId(),
+                    "node_id", workerContext.nodeId()
             ));
         });
 
@@ -68,52 +244,96 @@ public class App {
 
             int id = parseId(ctx.pathParam("book_id"));
 
-            Object lock = locks.computeIfAbsent(
-                    id, key -> new Object()
+            if (!workerContext.isIngestionActive()) {
+                json(ctx, 503, Map.of(
+                        "error", "role_inactive",
+                        "message", "Worker ingestion role is not active",
+                        "worker_id", workerContext.workerId(),
+                        "node_id", workerContext.nodeId()
+                ));
+                return;
+            }
+
+            try {
+                IngestionOutcome outcome = coordinator.ingest(id);
+
+                PipelineEventMessage completedEvent = new PipelineEventMessage(
+                        outcome.taskId(),
+                        outcome.bookId(),
+                        "INGESTION",
+                        "INGESTED",
+                        outcome.workerId(),
+                        outcome.nodeId(),
+                        1,
+                        outcome.manifest().headerSha256(),
+                        outcome.manifest().bodySha256(),
+                        "/ingest/books/" + id + "/bundle",
+                        outcome.status(),
+                        System.currentTimeMillis()
+                );
+
+                messagingGateway.publishPipelineEvent(completedEvent);
+
+                json(ctx, 200, Map.of(
+                        "book_id", id,
+                        "task_id", outcome.taskId(),
+                        "status", outcome.status(),
+                        "worker_id", outcome.workerId(),
+                        "node_id", outcome.nodeId(),
+                        "path", outcome.path(),
+                        "body_sha256", outcome.manifest().bodySha256(),
+                        "replicated_peers", outcome.replicatedPeers()
+                ));
+
+            } catch (InterruptedException e) {
+
+                Thread.currentThread().interrupt();
+
+                json(ctx, 503, Map.of(
+                        "error", "interrupted"
+                ));
+
+            } catch (IOException e) {
+
+                json(ctx, 502, Map.of(
+                        "error", "ingestion_failed",
+                        "message", e.getMessage()
+                ));
+            }
+        });
+
+        app.get("/worker/info", ctx ->
+                json(ctx, 200, workerContext.info())
+        );
+
+        app.post("/worker/role", ctx -> {
+            JsonObject body = JsonParser.parseString(ctx.body())
+                    .getAsJsonObject();
+
+            String newRole = body.has("role") && !body.get("role").isJsonNull()
+                    ? body.get("role").getAsString()
+                    : workerContext.currentRole();
+
+            boolean newEnabled = !body.has("enabled")
+                    || body.get("enabled").isJsonNull()
+                    || body.get("enabled").getAsBoolean();
+
+            WorkerContext.WorkerInfo updated = workerContext.updateRole(
+                    newRole,
+                    newEnabled
             );
 
-            synchronized (lock) {
+            json(ctx, 200, updated);
+        });
 
-                if (store.isComplete(id)) {
-
-                    json(ctx, 200, Map.of(
-                            "book_id", id,
-                            "status", "already_downloaded",
-                            "path", store.bookDir(id).toString()
-                    ));
-
-                    return;
-                }
-
-                try {
-
-                    BookDownloader.Book book =
-                            downloader.download(id);
-
-                    Path directory = store.save(id, book);
-
-                    json(ctx, 200, Map.of(
-                            "book_id", id,
-                            "status", "downloaded",
-                            "path", directory.toString()
-                    ));
-
-                } catch (InterruptedException e) {
-
-                    Thread.currentThread().interrupt();
-
-                    json(ctx, 503, Map.of(
-                            "error", "interrupted"
-                    ));
-
-                } catch (IOException e) {
-
-                    json(ctx, 502, Map.of(
-                            "error", "ingestion_failed",
-                            "message", e.getMessage()
-                    ));
-                }
-            }
+        app.get("/worker/tasks", ctx -> {
+            List<TaskRecord> tasks = taskRegistry.listAll();
+            json(ctx, 200, Map.of(
+                    "worker_id", workerContext.workerId(),
+                    "node_id", workerContext.nodeId(),
+                    "count", tasks.size(),
+                    "tasks", tasks
+            ));
         });
 
         app.exception(IllegalArgumentException.class,
@@ -132,6 +352,19 @@ public class App {
         });
 
         return app;
+    }
+
+    private static boolean isStorageWritable(IngestionStore store) {
+        try {
+            Path rootDir = store.bookDir(1).getParent();
+            if (rootDir != null) {
+                Files.createDirectories(rootDir);
+                return Files.isDirectory(rootDir) && Files.isWritable(rootDir);
+            }
+            return false;
+        } catch (IOException e) {
+            return false;
+        }
     }
 
     private static void json(
@@ -182,11 +415,63 @@ public class App {
                 "https://www.gutenberg.org/cache/epub/"
         );
 
-        App service = new App(
-                new IngestionStore(root),
-                new BookDownloader(url)
+        Path tasksPath = Path.of(
+                System.getenv().getOrDefault(
+                        "INGESTION_TASKS_PATH",
+                        root.resolve(".ingestion-tasks.json").toString()
+                )
         );
 
-        service.createServer().start(port);
+        IngestionStore store = new IngestionStore(root);
+        BookDownloader downloader = new BookDownloader(url);
+        WorkerContext workerContext = WorkerContext.fromEnvironment();
+        TaskRegistry taskRegistry = new TaskRegistry(workerContext, tasksPath);
+        PeerClient peerClient = HttpPeerClient.fromEnvironment();
+
+        IngestionCoordinator coordinator = new IngestionCoordinator(
+                store,
+                downloader,
+                workerContext,
+                taskRegistry,
+                peerClient
+        );
+
+        ActiveMqConfig activeMqConfig = ActiveMqConfig.fromEnvironment(
+                workerContext,
+                port
+        );
+
+        ActiveMqTaskWorker activeMqWorker = new ActiveMqTaskWorker(
+                activeMqConfig,
+                coordinator
+        );
+
+        if (activeMqConfig.enabled()) {
+            try {
+                activeMqWorker.start();
+            } catch (Exception e) {
+                System.err.println(
+                        "ActiveMQ broker not reachable at startup (" +
+                        activeMqConfig.brokerUrl() + "): " + e.getMessage()
+                );
+            }
+        }
+
+        boolean requireBrokerForReadiness = Boolean.parseBoolean(
+                System.getenv().getOrDefault("ACTIVEMQ_REQUIRED_FOR_READY", "false")
+        );
+
+        App service = new App(
+                coordinator,
+                activeMqWorker,
+                requireBrokerForReadiness
+        );
+
+        Javalin server = service.createServer().start(port);
+
+        Runtime.getRuntime().addShutdownHook(new Thread(() -> {
+            activeMqWorker.close();
+            server.stop();
+        }, "ingestion-shutdown"));
     }
 }

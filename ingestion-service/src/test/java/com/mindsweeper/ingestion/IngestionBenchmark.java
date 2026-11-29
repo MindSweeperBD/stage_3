@@ -1,6 +1,6 @@
-
 package com.mindsweeper.ingestion;
 
+import com.mindsweeper.ingestion.storage.IngestionStore;
 import org.openjdk.jmh.annotations.*;
 
 import java.io.IOException;

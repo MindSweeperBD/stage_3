@@ -1,0 +1,11 @@
+run_id,configuration,node_id,worker_id,complete_books,primary_tasks_executed,replica_tasks_received,files_count,directories_count,datalake_bytes,network_replication_bytes,cpu_load_percent,jvm_heap_used_mb
+run-20261129-192524-baseline-1-crawler,baseline-1-crawler,node-1,worker-crawler-1,26,26,0,104,27,600782,0,5.96,44.69
+run-20261129-192524-scaled-2-crawlers,scaled-2-crawlers,node-1,worker-crawler-1,26,13,13,104,27,600782,300391,11.57,40.35
+run-20261129-192524-scaled-2-crawlers,scaled-2-crawlers,node-2,worker-crawler-2,26,13,13,104,27,600782,300391,11.57,40.35
+run-20261129-192524-scaled-3-crawlers,scaled-3-crawlers,node-1,worker-crawler-1,26,9,17,104,27,600782,415926,17.26,38.63
+run-20261129-192524-scaled-3-crawlers,scaled-3-crawlers,node-2,worker-crawler-2,26,9,17,104,27,600782,415926,17.26,38.63
+run-20261129-192524-scaled-3-crawlers,scaled-3-crawlers,node-3,worker-crawler-3,26,8,18,104,27,600782,369712,17.26,38.63
+run-20261129-192524-scaled-4-crawlers,scaled-4-crawlers,node-1,worker-crawler-1,26,7,19,104,27,600782,485247,19.37,47.74
+run-20261129-192524-scaled-4-crawlers,scaled-4-crawlers,node-2,worker-crawler-2,26,7,19,104,27,600782,485247,19.37,47.74
+run-20261129-192524-scaled-4-crawlers,scaled-4-crawlers,node-3,worker-crawler-3,26,6,20,104,27,600782,415926,19.37,47.74
+run-20261129-192524-scaled-4-crawlers,scaled-4-crawlers,node-4,worker-crawler-4,26,6,20,104,27,600782,415926,19.37,47.74

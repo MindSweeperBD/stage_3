@@ -1,5 +1,8 @@
 package com.mindsweeper.ingestion;
 
+import com.mindsweeper.ingestion.storage.BookBundle;
+import com.mindsweeper.ingestion.storage.IngestionStore;
+import com.mindsweeper.ingestion.storage.IntegrityResult;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
@@ -36,7 +39,7 @@ class IngestionStoreTest {
                 ).contains("body")
         );
 
-        assertEquals(6, store.stats().files());
+        assertEquals(8, store.stats().files());
         assertEquals(3, store.stats().directories());
         assertTrue(store.stats().bytes() > 0);
     }
@@ -193,6 +196,74 @@ class IngestionStoreTest {
 
         assertTrue(failures.isEmpty(), failures.toString());
         assertEquals(List.of(8), store.list());
-        assertEquals(3, store.stats().files());
+        assertEquals(4, store.stats().files());
+    }
+
+    @Test
+    void verifiesIntegrityAndDetectsTampering() throws Exception {
+
+        IngestionStore store = new IngestionStore(temp);
+
+        store.save(42, BOOK);
+
+        IntegrityResult validResult = store.verify(42);
+        assertTrue(validResult.valid());
+        assertEquals("verified", validResult.status());
+        assertNotNull(validResult.actualBodySha256());
+        assertEquals(
+                validResult.expectedBodySha256(),
+                validResult.actualBodySha256()
+        );
+
+        Files.writeString(
+                temp.resolve("42/body.txt"),
+                "Tampered body content"
+        );
+
+        IntegrityResult corruptedResult = store.verify(42);
+        assertFalse(corruptedResult.valid());
+        assertEquals("checksum_mismatch", corruptedResult.status());
+        assertNotEquals(
+                corruptedResult.expectedBodySha256(),
+                corruptedResult.actualBodySha256()
+        );
+    }
+
+    @Test
+    void exportsAndImportsBookBundleAcrossStores() throws Exception {
+
+        Path remoteTemp = Files.createTempDirectory("remote-datalake-");
+
+        try {
+            IngestionStore sourceStore = new IngestionStore(temp);
+            IngestionStore replicaStore = new IngestionStore(remoteTemp);
+
+            sourceStore.save(1342, BOOK);
+
+            BookBundle bundle = sourceStore.readBundle(1342);
+            replicaStore.saveBundle(bundle);
+
+            assertTrue(replicaStore.isComplete(1342));
+            assertTrue(replicaStore.verify(1342).valid());
+            assertEquals(BOOK, replicaStore.readBook(1342));
+
+            BookBundle corruptedBundle = new BookBundle(
+                    1342,
+                    bundle.header(),
+                    "corrupted network payload",
+                    bundle.manifest()
+            );
+
+            assertThrows(
+                    IOException.class,
+                    () -> replicaStore.saveBundle(corruptedBundle)
+            );
+        } finally {
+            try (var walk = Files.walk(remoteTemp)) {
+                for (Path p : walk.sorted(java.util.Comparator.reverseOrder()).toList()) {
+                    Files.deleteIfExists(p);
+                }
+            }
+        }
     }
 }

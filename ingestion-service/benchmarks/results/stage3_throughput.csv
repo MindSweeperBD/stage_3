@@ -1,0 +1,5 @@
+run_id,configuration,crawler_instances,books_target,books_completed,elapsed_ms,throughput_docs_per_sec,mean_task_latency_ms,p95_task_latency_ms,max_task_latency_ms,source_downloads,duplicate_downloads,sha256_verified_books
+run-20261129-192524-baseline-1-crawler,baseline-1-crawler,1,24,24,1456,16.48,57.33,67.00,75.00,24,0,24
+run-20261129-192524-scaled-2-crawlers,scaled-2-crawlers,2,24,24,964,24.90,76.67,93.00,93.00,24,0,24
+run-20261129-192524-scaled-3-crawlers,scaled-3-crawlers,3,24,24,855,28.07,99.29,115.00,129.00,24,0,24
+run-20261129-192524-scaled-4-crawlers,scaled-4-crawlers,4,24,24,867,27.68,130.33,152.00,156.00,24,0,24

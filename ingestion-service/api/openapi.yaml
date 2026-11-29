@@ -1,11 +1,13 @@
 openapi: 3.0.3
 
 info:
-  title: Mindsweeper Ingestion Service
-  version: 1.0.0
+  title: Mindsweeper Distributed Ingestion Service
+  version: 2.0.0
   description: >
-    Internal REST API used by the Control Module.
-    Book ingestion is synchronous.
+    Distributed REST API for Stage 3 Ingestion Service.
+    Supports replicated crawlers, ActiveMQ task queueing,
+    SHA-256 document integrity verification, remote bundle access
+    for indexers, peer replication, and interchangeable worker roles.
 
 servers:
   - url: http://localhost:7001
@@ -14,7 +16,7 @@ paths:
 
   /status:
     get:
-      summary: Health check
+      summary: Service status
       responses:
         '200':
           description: Service is running
@@ -23,12 +25,36 @@ paths:
               schema:
                 type: object
 
+  /health:
+    get:
+      summary: Liveness health check
+      responses:
+        '200':
+          description: Process is alive and reporting worker and broker state
+          content:
+            application/json:
+              schema:
+                type: object
+
+  /ready:
+    get:
+      summary: Readiness check for ingestion traffic
+      responses:
+        '200':
+          description: Worker is active in ingestion role and storage is writable
+          content:
+            application/json:
+              schema:
+                type: object
+        '503':
+          description: Worker role is inactive, storage is unavailable, or broker is disconnected
+
   /ingest/list:
     get:
       summary: List completed book IDs
       responses:
         '200':
-          description: Completed books
+          description: Completed books on this node
           content:
             application/json:
               schema:
@@ -62,11 +88,7 @@ paths:
 
   /ingest/{book_id}:
     post:
-      summary: Download and store a Gutenberg book
-      description: >
-        Synchronous ingestion. Repeated requests for a
-        completed book return already_downloaded.
-        Only one writer process is supported.
+      summary: Download, verify, and replicate a Gutenberg book synchronously
       parameters:
         - $ref: '#/components/parameters/bookId'
       responses:
@@ -81,7 +103,126 @@ paths:
         '502':
           description: Download or storage failure
         '503':
-          description: Operation interrupted
+          description: Operation interrupted or worker ingestion role inactive
+
+  /ingest/queue/{book_id}:
+    post:
+      summary: Enqueue an asynchronous book ingestion task in ActiveMQ
+      parameters:
+        - $ref: '#/components/parameters/bookId'
+      responses:
+        '202':
+          description: Task queued in ActiveMQ ingestion.tasks queue
+          content:
+            application/json:
+              schema:
+                type: object
+        '400':
+          description: Invalid book ID
+
+  /ingest/books/{book_id}/bundle:
+    get:
+      summary: Retrieve complete book bundle (header, body, and SHA-256 manifest) for remote indexers or peers
+      parameters:
+        - $ref: '#/components/parameters/bookId'
+      responses:
+        '200':
+          description: Complete book bundle
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/BookBundle'
+        '400':
+          description: Invalid book ID
+        '404':
+          description: Book not available on this node
+
+  /ingest/books/{book_id}/replica:
+    put:
+      summary: Receive and verify a replicated book bundle from a peer crawler
+      parameters:
+        - $ref: '#/components/parameters/bookId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/BookBundle'
+      responses:
+        '200':
+          description: Replica verified against SHA-256 manifest and stored
+        '400':
+          description: Invalid book ID or mismatched payload
+        '422':
+          description: Checksum verification failed
+
+  /ingest/verify:
+    get:
+      summary: Verify SHA-256 integrity of all stored books in the datalake
+      responses:
+        '200':
+          description: Batch integrity verification report
+          content:
+            application/json:
+              schema:
+                type: object
+
+  /ingest/verify/{book_id}:
+    get:
+      summary: Verify SHA-256 integrity of a specific book against its manifest
+      parameters:
+        - $ref: '#/components/parameters/bookId'
+      responses:
+        '200':
+          description: Book integrity verification result
+          content:
+            application/json:
+              schema:
+                type: object
+        '400':
+          description: Invalid book ID
+
+  /worker/info:
+    get:
+      summary: Retrieve worker identity and current role status
+      responses:
+        '200':
+          description: Worker identity and active role state
+          content:
+            application/json:
+              schema:
+                type: object
+
+  /worker/role:
+    post:
+      summary: Dynamically switch worker role or enable/disable ingestion at runtime
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                role:
+                  type: string
+                  example: ingestion
+                enabled:
+                  type: boolean
+                  example: true
+      responses:
+        '200':
+          description: Updated worker role assignment
+
+  /worker/tasks:
+    get:
+      summary: List all tasks executed by this worker for the node-by-task matrix
+      responses:
+        '200':
+          description: Chronological list of executed task records
+          content:
+            application/json:
+              schema:
+                type: object
 
 components:
   parameters:
@@ -93,3 +234,35 @@ components:
         type: integer
         minimum: 1
         maximum: 2147483647
+
+  schemas:
+    BookManifest:
+      type: object
+      properties:
+        bookId:
+          type: integer
+        headerSha256:
+          type: string
+        bodySha256:
+          type: string
+        headerBytes:
+          type: integer
+          format: int64
+        bodyBytes:
+          type: integer
+          format: int64
+        createdAt:
+          type: integer
+          format: int64
+
+    BookBundle:
+      type: object
+      properties:
+        bookId:
+          type: integer
+        header:
+          type: string
+        body:
+          type: string
+        manifest:
+          $ref: '#/components/schemas/BookManifest'

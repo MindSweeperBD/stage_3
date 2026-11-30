@@ -60,6 +60,12 @@
             <version>1.37</version>
             <scope>test</scope>
         </dependency>
+
+        <dependency>
+            <groupId>org.apache.activemq</groupId>
+            <artifactId>activemq-client</artifactId>
+            <version>6.3.2</version>
+        </dependency>
     </dependencies>
 
     <build>

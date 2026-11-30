@@ -4,6 +4,7 @@ import com.google.gson.Gson;
 import com.google.gson.GsonBuilder;
 import io.javalin.Javalin;
 import io.javalin.http.Context;
+import com.mindsweeper.indexing.messaging.IndexingMessageConsumer;
 
 import java.io.IOException;
 import java.nio.file.Path;
@@ -158,12 +159,68 @@ public final class App {
         throw new IllegalArgumentException(name + " must be a port between 1 and 65535");
     }
 
-    public static void main(String[] args) throws IOException {
-        int port = positiveIntEnv("INDEXING_PORT", 7002);
-        Path datalake = Path.of(System.getenv().getOrDefault("DATALAKE_PATH", "book_datalake"));
-        Path datamart = Path.of(System.getenv().getOrDefault("DATAMART_PATH", "book_datamart"));
 
-        IndexingService service = new IndexingService(datalake, datamart);
-        new App(service).createServer().start(port);
+    public static void main(String[] args) throws IOException {
+
+        IndexingConfig config = new IndexingConfig();
+
+        IndexingService service = new IndexingService(
+                config.datalakePath(),
+                config.datamartPath()
+        );
+
+        App indexingApp = new App(service);
+
+        Javalin server = indexingApp.createServer();
+
+        // Create the bundle receiver.
+        BookBundleReceiver bundleReceiver = new BookBundleReceiver(
+                config.ingestionBaseUrl(),
+                config.datalakePath()
+        );
+
+        // Create the ActiveMQ consumer only when enabled.
+        final IndexingMessageConsumer messageConsumer =
+                config.activeMqEnabled()
+                        ? new IndexingMessageConsumer(
+                        config.activeMqUrl(),
+                        config.indexingQueue(),
+                        service,
+                        bundleReceiver
+                )
+                        : null;
+
+        System.out.println("Starting Indexing Service");
+        System.out.println("Node ID: " + config.nodeId());
+        System.out.println("Port: " + config.port());
+        System.out.println("Datalake: " + config.datalakePath());
+        System.out.println("Datamart: " + config.datamartPath());
+        System.out.println("Ingestion URL: " + config.ingestionBaseUrl());
+        System.out.println("ActiveMQ enabled: " + config.activeMqEnabled());
+
+        // Start the HTTP service first.
+        server.start(config.port());
+
+        System.out.println("Indexing HTTP service started.");
+
+        // Start the ActiveMQ consumer in the background.
+        if (messageConsumer != null) {
+            messageConsumer.start();
+        }
+
+        // Close resources when the application shuts down.
+        Runtime.getRuntime().addShutdownHook(new Thread(() -> {
+
+            System.out.println("Stopping Indexing Service...");
+
+            if (messageConsumer != null) {
+                messageConsumer.close();
+            }
+
+            server.stop();
+
+            System.out.println("Indexing Service stopped.");
+        }));
     }
+
 }

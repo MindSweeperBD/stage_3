@@ -2,7 +2,7 @@ package com.mindsweeper.control.state;
 
 import com.google.gson.Gson;
 import com.mindsweeper.control.PipelineState;
-
+import java.util.List;
 import java.io.IOException;
 import java.util.Objects;
 import java.util.Optional;
@@ -291,4 +291,9 @@ public final class ConsulStateRepository {
                         + bookId
         );
     }
+    public List<Integer> listBookIds()
+        throws IOException, InterruptedException {
+
+    return store.listBookIds();
+}
 }

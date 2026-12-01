@@ -8,12 +8,8 @@ import java.nio.charset.StandardCharsets;
 import java.util.Base64;
 import java.util.Optional;
 
-public final class ConsulVersionedStore {
-
-    public record VersionedValue(
-            long version,
-            String json
-    ) {}
+public final class ConsulVersionedStore
+        implements VersionedStore {
 
     private final ConsulHttp http;
     private final String prefix;
@@ -46,6 +42,7 @@ public final class ConsulVersionedStore {
         return "/v1/kv/" + prefix + "/" + bookId;
     }
 
+    @Override
     public Optional<VersionedValue> read(int bookId)
             throws IOException, InterruptedException {
 
@@ -79,6 +76,7 @@ public final class ConsulVersionedStore {
         );
     }
 
+    @Override
     public boolean compareAndSet(
             int bookId,
             long expectedVersion,

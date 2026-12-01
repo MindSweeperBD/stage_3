@@ -1,6 +1,7 @@
 package com.mindsweeper.control.state;
 
 import java.io.IOException;
+import java.util.List;
 import java.util.Optional;
 
 public interface VersionedStore {
@@ -18,4 +19,7 @@ public interface VersionedStore {
             long expectedVersion,
             String json
     ) throws IOException, InterruptedException;
+
+    List<Integer> listBookIds()
+            throws IOException, InterruptedException;
 }

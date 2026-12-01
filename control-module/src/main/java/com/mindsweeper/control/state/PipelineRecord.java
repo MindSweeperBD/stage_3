@@ -12,7 +12,10 @@ public record PipelineRecord(
         int attempt,
         long createdAt,
         long updatedAt,
-        String lastError
+        String lastError,
+        PublicationState publicationState,
+        String publisher,
+        long publicationLeaseUntil
 ) {
 
     public PipelineRecord {
@@ -38,6 +41,10 @@ public record PipelineRecord(
                     "Attempt must be positive"
             );
         }
+
+        if (publicationState == null) {
+            publicationState = PublicationState.UNPUBLISHED;
+        }
     }
 
     public static PipelineRecord create(
@@ -56,7 +63,10 @@ public record PipelineRecord(
                 1,
                 now,
                 now,
-                null
+                null,
+                PublicationState.UNPUBLISHED,
+                null,
+                0
         );
     }
 
@@ -73,7 +83,10 @@ public record PipelineRecord(
                 attempt,
                 createdAt,
                 System.currentTimeMillis(),
-                error
+                error,
+                publicationState,
+                publisher,
+                publicationLeaseUntil
         );
     }
 
@@ -93,7 +106,47 @@ public record PipelineRecord(
                 attempt + 1,
                 createdAt,
                 System.currentTimeMillis(),
-                null
+                null,
+                PublicationState.UNPUBLISHED,
+                null,
+                0
+        );
+    }
+
+    public PipelineRecord reservePublication(
+            String publisherId,
+            long leaseUntil
+    ) {
+
+        return new PipelineRecord(
+                bookId,
+                taskId,
+                state,
+                owner,
+                attempt,
+                createdAt,
+                System.currentTimeMillis(),
+                lastError,
+                PublicationState.PUBLISHING,
+                publisherId,
+                leaseUntil
+        );
+    }
+
+    public PipelineRecord markPublished() {
+
+        return new PipelineRecord(
+                bookId,
+                taskId,
+                state,
+                owner,
+                attempt,
+                createdAt,
+                System.currentTimeMillis(),
+                lastError,
+                PublicationState.PUBLISHED,
+                null,
+                0
         );
     }
 }

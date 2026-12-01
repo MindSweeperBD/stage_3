@@ -40,50 +40,58 @@ public final class ServiceDiscovery {
     }
 
     public List<Instance> ready(String service)
-            throws IOException, InterruptedException {
+        throws IOException, InterruptedException {
 
-        String body = ConsulHttp.requireOk(
-                http.request(
-                        "GET",
-                        "/v1/health/service/"
-                                + ConsulHttp.segment(service)
-                                + "?passing=true&consistent",
-                        null
-                )
-        );
+    return discover(service, true);
+}
 
-        List<Instance> result = new ArrayList<>();
+public List<Instance> registered(String service)
+        throws IOException, InterruptedException {
 
-        for (JsonElement element :
-                JsonParser.parseString(body).getAsJsonArray()) {
+    return discover(service, false);
+}
 
-            JsonObject entry = element.getAsJsonObject();
+private List<Instance> discover(
+        String service,
+        boolean passingOnly
+) throws IOException, InterruptedException {
 
-            JsonObject s =
-                    entry.getAsJsonObject("Service");
+    String path = "/v1/health/service/"
+            + ConsulHttp.segment(service)
+            + "?consistent"
+            + (passingOnly ? "&passing=true" : "");
 
-            JsonObject n =
-                    entry.getAsJsonObject("Node");
+    String body = ConsulHttp.requireOk(
+            http.request("GET", path, null)
+    );
 
-            String address =
-                    s.get("Address").getAsString();
+    List<Instance> result = new ArrayList<>();
 
-            if (address.isBlank()) {
-                address = n.get("Address").getAsString();
-            }
+    for (JsonElement element :
+            JsonParser.parseString(body).getAsJsonArray()) {
 
-            result.add(
-                    new Instance(
-                            s.get("ID").getAsString(),
-                            n.get("Node").getAsString(),
-                            address,
-                            s.get("Port").getAsInt()
-                    )
-            );
+        JsonObject entry = element.getAsJsonObject();
+
+        JsonObject s = entry.getAsJsonObject("Service");
+
+        JsonObject n = entry.getAsJsonObject("Node");
+
+        String address = s.get("Address").getAsString();
+
+        if (address.isBlank()) {
+            address = n.get("Address").getAsString();
         }
 
-        return List.copyOf(result);
+        result.add(new Instance(
+                s.get("ID").getAsString(),
+                n.get("Node").getAsString(),
+                address,
+                s.get("Port").getAsInt()
+        ));
     }
+
+    return List.copyOf(result);
+}
 
     public void register(
             String service,

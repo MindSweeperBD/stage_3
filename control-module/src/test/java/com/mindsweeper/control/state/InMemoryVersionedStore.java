@@ -2,6 +2,7 @@ package com.mindsweeper.control.state;
 
 import java.util.HashMap;
 import java.util.Map;
+import java.util.List;
 import java.util.Optional;
 
 final class InMemoryVersionedStore
@@ -44,4 +45,12 @@ final class InMemoryVersionedStore
 
         return true;
     }
+    @Override
+        public synchronized List<Integer> listBookIds() {
+
+            return data.keySet()
+                    .stream()
+                    .sorted()
+                    .toList();
+        }
 }

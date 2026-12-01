@@ -8,7 +8,6 @@ import java.util.Objects;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
-import java.util.function.Supplier;
 
 public final class PublicationRecoveryService
         implements AutoCloseable {
@@ -18,9 +17,15 @@ public final class PublicationRecoveryService
                     PublicationRecoveryService.class
             );
 
+    @FunctionalInterface
+    public interface BookIdSource {
+
+        Collection<Integer> get() throws Exception;
+    }
+
     private final DistributedPipelineCoordinator coordinator;
 
-    private final Supplier<Collection<Integer>> bookIds;
+    private final BookIdSource bookIds;
 
     private final ScheduledExecutorService executor =
             Executors.newSingleThreadScheduledExecutor();
@@ -31,7 +36,7 @@ public final class PublicationRecoveryService
 
     public PublicationRecoveryService(
             DistributedPipelineCoordinator coordinator,
-            Supplier<Collection<Integer>> bookIds,
+            BookIdSource bookIds,
             long intervalMs
     ) {
 
@@ -66,7 +71,7 @@ public final class PublicationRecoveryService
         started = true;
     }
 
-    public void recover() {
+    public synchronized void recover() {
 
         try {
 
@@ -78,10 +83,7 @@ public final class PublicationRecoveryService
 
                 try {
 
-                    boolean recovered =
-                            coordinator.publishPending(bookId);
-
-                    if (recovered) {
+                    if (coordinator.publishPending(bookId)) {
 
                         LOG.info(
                                 "Recovered publication: book={}",
@@ -104,6 +106,10 @@ public final class PublicationRecoveryService
                 }
             }
 
+        } catch (InterruptedException e) {
+
+            Thread.currentThread().interrupt();
+
         } catch (Exception e) {
 
             LOG.error(
@@ -114,7 +120,7 @@ public final class PublicationRecoveryService
     }
 
     @Override
-    public synchronized void close() {
+    public void close() {
 
         executor.shutdownNow();
     }

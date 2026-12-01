@@ -1,0 +1,28 @@
+services:
+
+  consul:
+    image: hashicorp/consul:1.20.6
+
+    command:
+      - agent
+      - -server
+      - -bootstrap-expect=1
+      - -client=0.0.0.0
+      - -ui
+      - -data-dir=/consul/data
+
+    ports:
+      - "127.0.0.1:8500:8500"
+
+    volumes:
+      - consul-control-data:/consul/data
+
+  activemq:
+    image: apache/activemq-classic:6.1.6
+
+    ports:
+      - "127.0.0.1:61616:61616"
+      - "127.0.0.1:8161:8161"
+
+volumes:
+  consul-control-data:

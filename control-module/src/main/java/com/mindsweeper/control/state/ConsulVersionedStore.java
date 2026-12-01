@@ -2,7 +2,8 @@ package com.mindsweeper.control.state;
 
 import com.google.gson.*;
 import com.mindsweeper.control.discovery.ConsulHttp;
-
+import java.util.List;
+import java.util.TreeSet;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.util.Base64;
@@ -111,4 +112,56 @@ public final class ConsulVersionedStore
 
         return Boolean.parseBoolean(result);
     }
+
+                
+@Override
+public List<Integer> listBookIds()
+        throws IOException, InterruptedException {
+
+    var response = http.request(
+            "GET",
+            "/v1/kv/" + prefix + "/?keys&consistent",
+            null
+    );
+
+    if (response.statusCode() == 404) {
+        return List.of();
+    }
+
+    var keys = JsonParser.parseString(
+            ConsulHttp.requireOk(response)
+    ).getAsJsonArray();
+
+    var ids = new TreeSet<Integer>();
+
+    String expectedPrefix = prefix + "/";
+
+    for (var element : keys) {
+
+        String key = element.getAsString();
+
+        if (!key.startsWith(expectedPrefix)) {
+            continue;
+        }
+
+        String suffix = key.substring(
+                expectedPrefix.length()
+        );
+
+        if (!suffix.matches("[1-9][0-9]*")) {
+            continue;
+        }
+
+        try {
+
+            ids.add(Integer.parseInt(suffix));
+
+        } catch (NumberFormatException ignored) {
+            // Ignore keys outside the integer ID range.
+        }
+    }
+
+    return List.copyOf(ids);
+}
+
 }

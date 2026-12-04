@@ -5,7 +5,7 @@ set -euo pipefail
 
 INTERVAL="${1:-1}"
 DURATION="${2:-60}"
-OUTPUT="${3:-node-metrics.csv}"
+OUTPUT="${3:-benchmarks/results/node-metrics.csv}"
 PID="${SEARCH_PID:-}"
 
 if [[ -z "$PID" ]]; then

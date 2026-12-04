@@ -1,10 +1,14 @@
 # Search Service — Benchmark Results
 
-This document summarizes the performance evaluation of the **Search Service (`com.mindsweeper.search`)** across two complementary dimensions required by Stage 2:
-1. **Internal algorithmic latency** (isolated from HTTP networking) measured with **JMH 1.37**.
-2. **End-to-end HTTP concurrency and throughput scaling** under simultaneous client threads measured against a live Javalin/Jetty server instance.
+This document summarizes the performance evaluation of the **Search Service (`com.mindsweeper.search`)** for Stage 3. The current results cover two complementary dimensions:
+
+1. **Internal search operation latency**, measured with JMH 1.37.
+2. **HTTP concurrency and throughput scaling**, measured against a running Search Service instance using multiple simultaneous client threads.
+
+These measurements provide a baseline for evaluating the search service under concurrent workloads and comparing future distributed deployments.
 
 ## Host Environment
+
 - **System:** `Windows-11-10.0.26100-SP0`
 - **Processor:** `AMD64 Family 23 Model 8 Stepping 2, AuthenticAMD`
 - **Python Version:** `3.14.0`
@@ -13,43 +17,85 @@ This document summarizes the performance evaluation of the **Search Service (`co
 
 ## 1. JMH Component Microbenchmarks (`jmh-results.csv`)
 
-This benchmark evaluates the internal methods of `SearchEngine` and `DatamartStore` over a synthetic datamart of **500 indexed books** (with 5 warmup iterations and 10 measurement iterations of 1 second each). It measures the average execution time per operation (`avgt` in `ms/op`) and the 99.9% confidence interval (`Error ±`).
+This benchmark evaluates internal Search Service operations using JMH 1.37. The measurements report average execution time per operation (`avgt`, in `ms/op`) and the 99.9% confidence interval (`Error ±`).
 
 | Operation | Mode | Threads | Samples | Score (ms/op) | Error ± (99.9%) |
 |-----------|------|---------|---------|---------------|-----------------|
-| `filteredSearch` | `avgt` | 1 | 10 | 3.3182 | ± 0.4456 |
-| `keywordSearch` | `avgt` | 1 | 10 | 7.9776 | ± 1.0048 |
-| `tokenizeQuery` | `avgt` | 1 | 10 | 0.0022 | ± 0.0001 |
+| `filteredSearch` | `avgt` | 1 | 10 | 7.3710 | ± 3.9812 |
+| `keywordSearch` | `avgt` | 1 | 10 | 11.9324 | ± 0.4876 |
+| `tokenizeQuery` | `avgt` | 1 | 10 | 0.0040 | ± 0.0003 |
 
 ### What this table shows:
-- **`tokenizeQuery`:** Measures query normalization (`Locale.ROOT` lowercasing, Unicode regex splitting `[^\p{L}\p{N}]+`, and deduplication). It takes ~2 microseconds, proving that text normalization adds virtually zero CPU overhead.
-- **`keywordSearch`:** Measures a multi-term query, for example, (`"adventure island"`) without metadata filters, retrieving all 500 matching candidate books from SQLite, computing term-frequency and title-hit relevance scores for every candidate, sorting all 500 books, and paginating the top 20.
-- **`filteredSearch`:** Measures the same query combined with `author` and `language` filters (`author="Author 4"`, `language="en"`). It is **more than 2x faster** than `keywordSearch` because `SearchEngine` prunes non-matching books *before* executing the expensive relevance sorting and title tokenization step.
+
+- **`tokenizeQuery`:** Measures query normalization and tokenization. Its average execution time is approximately 0.004 ms (4 microseconds), representing a very small portion of the overall search processing cost.
+
+- **`keywordSearch`:** Measures keyword-based searching without metadata filters. Its average execution time is approximately 11.93 ms per operation.
+
+- **`filteredSearch`:** Measures searching with metadata filters. Its average execution time is approximately 7.37 ms, around 38% lower than `keywordSearch`. This suggests that applying filters can reduce the amount of work required during search execution.
+
+- **Measurement variability:** `filteredSearch` presents a relatively large confidence interval compared with its average score. Its results should therefore be interpreted with some caution.
 
 ---
 
 ## 2. Concurrent HTTP Thread Scaling (`concurrency-results.csv`)
 
-This benchmark starts a real **Javalin/Jetty HTTP server** and sends concurrent `GET /search?q=adventure+island&language=en&offset=0&limit=20` requests using a pool of **1, 2, 4, and 8 simultaneous client threads**. It records the average response time (`Avg Latency`), tail latency (`p95 Latency`, meaning 95% of requests finished faster than this value), and total server capacity (`Throughput` in requests/second).
+This benchmark evaluates the HTTP performance of a running Search Service instance under increasing client concurrency.
+
+It sends simultaneous search requests using 1, 2, 4 and 8 client threads, recording:
+
+- **Total Requests:** Number of HTTP requests executed.
+- **Average Latency:** Average response time in milliseconds.
+- **p95 Latency:** Response time below which 95% of requests completed.
+- **Throughput:** Number of requests processed per second.
+
+### Results
 
 | Client Threads | Total Requests | Avg Latency (ms) | p95 Latency (ms) | Throughput (req/s) |
 |----------------|----------------|------------------|------------------|--------------------|
-| 1 | 40 | 14.905 | 20.046 | 66.49 |
-| 2 | 80 | 8.731 | 14.734 | 217.15 |
-| 4 | 160 | 8.736 | 16.586 | 431.20 |
-| 8 | 320 | 10.880 | 27.658 | 647.74 |
+| 1 | 40 | 27.672 | 31.024 | 35.68 |
+| 2 | 80 | 12.459 | 15.594 | 159.37 |
+| 4 | 160 | 12.001 | 15.742 | 325.00 |
+| 8 | 320 | 17.878 | 28.871 | 430.20 |
 
 ### What this table shows:
-- **Near-linear throughput scaling:** When increasing concurrency from `1` to `8` threads, total server throughput grows nearly **10x** (from `66.49 req/s` to `647.74 req/s`).
-- **Stable response latency under load:** Average latency stays low (`8.73 ms` at 2–4 threads and `10.88 ms` at 8 threads), and `p95` tail latency remains below `28 ms` even at maximum concurrency.
-- These numbers confirm that keeping the inverted index in a lock-free `IndexSnapshot` in RAM and opening SQLite connections with `PRAGMA query_only = ON` allows worker threads to serve queries in parallel without blocking one another.
+
+- **Throughput scaling:** Increasing the number of client threads improves throughput considerably. The service goes from 35.68 requests/sec with one thread to 430.20 requests/sec with eight threads, representing approximately 12 times the initial throughput.
+
+- **Improved latency with moderate concurrency:** Average latency decreases from 27.67 ms with one thread to approximately 12 ms with two and four threads. This indicates that the service benefits from handling multiple requests concurrently.
+
+- **Latency under higher concurrency:** At eight threads, average latency increases to 17.88 ms, while p95 latency reaches 28.87 ms. Although throughput continues to increase, response times also become higher under this workload.
+
+- **Concurrency limits:** The results suggest that increasing concurrency improves overall request-processing capacity, but the performance gains become less pronounced as the number of simultaneous clients grows.
+
+Overall, the measurements demonstrate that the Search Service can handle concurrent HTTP requests while maintaining relatively low response times.
 
 ---
 
-## 3. Generated Plots Description
+## 3. Performance Evaluation
+
+The current measurements establish a baseline for the Search Service's internal performance and HTTP concurrency.
+
+For the distributed deployment evaluation, these results can be used as a reference when comparing:
+
+- **Architecture A:** Multiple Search Service instances using independent local datamart copies.
+- **Architecture B:** Multiple Search Service instances using a distributed in-memory index with Hazelcast.
+- **Load balancing:** Request distribution across multiple Search Service instances through Nginx.
+- **Service discovery:** Registration and discovery of available Search Service instances through Consul.
+
+To complete the distributed performance evaluation, additional measurements should be collected for different architectures and deployment configurations.
+
+These should include throughput, average and p95 latency, maximum latency, errors and timeouts, resource consumption, and behavior during node failures or Hazelcast rebalancing.
+
+The current results do not include those distributed or fault-tolerance measurements.
+
+---
+
+## 4. Generated Plots Description
+
+The benchmark results can be represented using the following plots:
 
 - **`jmh-latency.png` (Component Latency Bar Chart):**
-  Displays the average execution time (`ms/op`) and error bars (`± 99.9% CI`) for `filteredSearch`, `keywordSearch`, and `tokenizeQuery`. Visually highlights that SQLite candidate retrieval + sorting dominates search time, and that early metadata filtering cuts query cost in half.
-- **`concurrency-scaling.png` (HTTP Throughput & Latency Scaling Curves):**
-    - **Left panel (*Search Throughput vs. Concurrency*):** Shows the upward curve of processed `requests/sec` as concurrent threads increase from 1 to 8, demonstrating effective multi-core utilization without lock contention.
-    - **Right panel (*Search Query Latency Avg & p95*):** Compares the green average latency line against the red dashed `p95` tail-latency line across thread counts, showing that response times remain bounded and predictable under concurrent traffic.
+  Displays the average execution time and 99.9% confidence intervals for `filteredSearch`, `keywordSearch` and `tokenizeQuery`. It highlights the difference between keyword searching, filtered searching and query tokenization.
+
+- **`concurrency-scaling.png` (HTTP Throughput and Latency Scaling):**
+  Displays throughput, average latency and p95 latency as the number of concurrent client threads increases from 1 to 8. It illustrates the improvement

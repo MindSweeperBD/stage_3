@@ -1,4 +1,4 @@
 "Benchmark","Mode","Threads","Samples","Score","Score Error (99,9%)","Unit"
-"com.mindsweeper.search.SearchBenchmark.filteredSearch","avgt",1,10,"3,318188","0,445619","ms/op"
-"com.mindsweeper.search.SearchBenchmark.keywordSearch","avgt",1,10,"7,977589","1,004770","ms/op"
-"com.mindsweeper.search.SearchBenchmark.tokenizeQuery","avgt",1,10,"0,002222","0,000052","ms/op"
+"com.mindsweeper.search.SearchBenchmark.filteredSearch","avgt",1,10,"4,849876","0,713578","ms/op"
+"com.mindsweeper.search.SearchBenchmark.keywordSearch","avgt",1,10,"11,651103","0,438538","ms/op"
+"com.mindsweeper.search.SearchBenchmark.tokenizeQuery","avgt",1,10,"0,003521","0,000237","ms/op"

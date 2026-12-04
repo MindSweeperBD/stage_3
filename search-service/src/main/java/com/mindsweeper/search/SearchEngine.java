@@ -2,17 +2,24 @@ package com.mindsweeper.search;
 
 import java.io.IOException;
 import java.sql.SQLException;
-import java.util.*;
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+import java.util.Objects;
+import java.util.Set;
 
 public class SearchEngine {
-
     public static final int DEFAULT_OFFSET = 0;
     public static final int DEFAULT_LIMIT = 20;
     public static final int MAX_LIMIT = 100;
 
     private static final String NON_ALPHANUMERIC_UNICODE = "[^\\p{L}\\p{N}]+";
 
-    private final DatamartStore store;
+    private final SearchDataStore store;
 
     public record SearchQuery(
             String q,
@@ -32,13 +39,20 @@ public class SearchEngine {
             List<DatamartStore.BookRecord> results
     ) {}
 
-    public SearchEngine(DatamartStore store) {
+    public SearchEngine(SearchDataStore store) {
         this.store = Objects.requireNonNull(store);
     }
 
-    public SearchResponse search(SearchQuery request)
-            throws IOException, SQLException {
+    public SearchResponse search(SearchQuery request) throws IOException, SQLException {
+        store.beginRead();
+        try {
+            return searchAtSnapshot(request);
+        } finally {
+            store.endRead();
+        }
+    }
 
+    private SearchResponse searchAtSnapshot(SearchQuery request) throws IOException, SQLException {
         if (request.q() == null || request.q().isBlank()) {
             throw new IllegalArgumentException("Parameter 'q' is required and cannot be blank");
         }
@@ -54,40 +68,21 @@ public class SearchEngine {
 
         List<String> terms = tokenize(request.q());
         Map<String, Object> activeFilters = buildActiveFiltersMap(request);
-
         if (terms.isEmpty()) {
-            return new SearchResponse(
-                    request.q().trim(),
-                    activeFilters,
-                    0,
-                    request.offset(),
-                    request.limit(),
-                    List.of()
-            );
+            return emptyResponse(request, activeFilters);
         }
 
         Map<Integer, Integer> matchCounts = new HashMap<>();
         for (String term : terms) {
-            Set<Integer> postings = store.getPostings(term);
-            for (Integer bookId : postings) {
+            for (Integer bookId : store.getPostings(term)) {
                 matchCounts.merge(bookId, 1, Integer::sum);
             }
         }
-
         if (matchCounts.isEmpty()) {
-            return new SearchResponse(
-                    request.q().trim(),
-                    activeFilters,
-                    0,
-                    request.offset(),
-                    request.limit(),
-                    List.of()
-            );
+            return emptyResponse(request, activeFilters);
         }
 
-        Map<Integer, DatamartStore.BookRecord> booksById =
-                store.getBooksByIds(matchCounts.keySet());
-
+        Map<Integer, DatamartStore.BookRecord> booksById = store.getBooksByIds(matchCounts.keySet());
         List<DatamartStore.BookRecord> filtered = new ArrayList<>();
         for (Map.Entry<Integer, Integer> entry : matchCounts.entrySet()) {
             DatamartStore.BookRecord book = booksById.get(entry.getKey());
@@ -96,51 +91,45 @@ public class SearchEngine {
             }
         }
 
-        filtered.sort((b1, b2) -> {
-            int score1 = matchCounts.getOrDefault(b1.book_id(), 0);
-            int score2 = matchCounts.getOrDefault(b2.book_id(), 0);
-            if (score1 != score2) {
-                return Integer.compare(score2, score1);
+        filtered.sort((first, second) -> {
+            int firstScore = matchCounts.getOrDefault(first.book_id(), 0);
+            int secondScore = matchCounts.getOrDefault(second.book_id(), 0);
+            if (firstScore != secondScore) {
+                return Integer.compare(secondScore, firstScore);
             }
 
-            int titleHits1 = countTitleMatches(b1.title(), terms);
-            int titleHits2 = countTitleMatches(b2.title(), terms);
-            if (titleHits1 != titleHits2) {
-                return Integer.compare(titleHits2, titleHits1);
+            int firstTitleHits = countTitleMatches(first.title(), terms);
+            int secondTitleHits = countTitleMatches(second.title(), terms);
+            if (firstTitleHits != secondTitleHits) {
+                return Integer.compare(secondTitleHits, firstTitleHits);
             }
-
-            return Integer.compare(b1.book_id(), b2.book_id());
+            return Integer.compare(first.book_id(), second.book_id());
         });
 
         int total = filtered.size();
-        List<DatamartStore.BookRecord> page;
         if (request.offset() >= total) {
-            page = List.of();
-        } else {
-            int end = Math.min(request.offset() + request.limit(), total);
-            page = filtered.subList(request.offset(), end);
+            return new SearchResponse(request.q().trim(), activeFilters, total,
+                    request.offset(), request.limit(), List.of());
         }
 
-        return new SearchResponse(
-                request.q().trim(),
-                activeFilters,
-                total,
-                request.offset(),
-                request.limit(),
-                page
-        );
+        int end = (int) Math.min((long) request.offset() + request.limit(), total);
+        List<DatamartStore.BookRecord> page = List.copyOf(filtered.subList(request.offset(), end));
+        return new SearchResponse(request.q().trim(), activeFilters, total,
+                request.offset(), request.limit(), page);
+    }
+
+    private static SearchResponse emptyResponse(SearchQuery request, Map<String, Object> filters) {
+        return new SearchResponse(request.q().trim(), filters, 0,
+                request.offset(), request.limit(), List.of());
     }
 
     public static List<String> tokenize(String text) {
         if (text == null || text.isBlank()) {
             return List.of();
         }
-
-        String normalized = text
-                .toLowerCase(Locale.ROOT)
+        String normalized = text.toLowerCase(Locale.ROOT)
                 .replaceAll(NON_ALPHANUMERIC_UNICODE, " ")
                 .trim();
-
         if (normalized.isEmpty()) {
             return List.of();
         }
@@ -154,10 +143,7 @@ public class SearchEngine {
         return List.copyOf(uniqueTerms);
     }
 
-    private static boolean matchesFilters(
-            DatamartStore.BookRecord book,
-            SearchQuery query
-    ) {
+    private static boolean matchesFilters(DatamartStore.BookRecord book, SearchQuery query) {
         if (query.author() != null && !query.author().isBlank()) {
             String expectedAuthor = query.author().trim().toLowerCase(Locale.ROOT);
             String bookAuthor = book.author() == null ? "" : book.author().toLowerCase(Locale.ROOT);
@@ -167,20 +153,14 @@ public class SearchEngine {
         }
 
         if (query.language() != null && !query.language().isBlank()) {
-            String expectedLang = DatamartStore.normalizeLanguageCode(query.language());
-            String bookLang = DatamartStore.normalizeLanguageCode(book.language());
-            if (!expectedLang.equalsIgnoreCase(bookLang)) {
+            String expectedLanguage = DatamartStore.normalizeLanguageCode(query.language());
+            String bookLanguage = DatamartStore.normalizeLanguageCode(book.language());
+            if (!expectedLanguage.equalsIgnoreCase(bookLanguage)) {
                 return false;
             }
         }
 
-        if (query.year() != null) {
-            if (book.year() == null || !query.year().equals(book.year())) {
-                return false;
-            }
-        }
-
-        return true;
+        return query.year() == null || (book.year() != null && query.year().equals(book.year()));
     }
 
     private static int countTitleMatches(String title, List<String> terms) {

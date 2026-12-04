@@ -2,48 +2,128 @@ openapi: 3.0.3
 
 info:
   title: Mindsweeper Search Service
-  version: 1.0.0
+  version: 2.0.0
   description: >
-    Front-end-facing REST API for keyword queries, metadata filtering
-    (author, language, publication year), relevance ranking, and pagination.
+    Stage 3 Search Service REST API. Provides keyword search, metadata filtering,
+    relevance ranking, pagination, health monitoring, index version information,
+    and protected internal management endpoints. Supports local and distributed
+    search architectures.
+    
+    All responses include the following diagnostic headers:
+    
+    - X-Request-ID: Request correlation identifier.
+    - X-Search-Instance: Search Service instance handling the request.
+    - X-Worker-ID: Worker handling the request.
+    - X-Node-ID: Physical or logical node hosting the worker.
+
+    These headers support tracing, load-balancing verification,
+    distributed deployment diagnostics, and benchmarking.
 
 servers:
   - url: http://localhost:7003
+    description: Local Search Service instance
+
+tags:
+  - name: Search
+    description: Public search and metadata endpoints
+  - name: Health
+    description: Liveness and readiness checks
+  - name: Operations
+    description: Service status and diagnostics
+  - name: Internal
+    description: Protected internal cluster and index management endpoints
 
 paths:
 
-  /status:
+  /health/live:
     get:
-      summary: Health check and datamart statistics
+      tags:
+        - Health
+      summary: Check whether the Search Service process is alive
       responses:
         '200':
-          description: Service is running
+          description: Service process is alive
           content:
             application/json:
               schema:
                 type: object
                 properties:
+                  status:
+                    type: string
+                    example: alive
                   service:
                     type: string
                     example: search
-                  status:
+                  instance_id:
                     type: string
-                    example: running
-                  indexed_books:
-                    type: integer
-                    example: 120
-                  indexed_terms:
-                    type: integer
-                    example: 45200
-                  metadata_db_available:
-                    type: boolean
-                    example: true
-                  inverted_index_available:
-                    type: boolean
-                    example: true
+                    example: search-node-a-1
+
+  /health/ready:
+    get:
+      tags:
+        - Health
+      summary: Check whether the instance is ready to serve search requests
+      description: >
+        Checks datamart availability, index availability, and the required
+        index version when configured.
+      responses:
+        '200':
+          description: Instance is ready
+          headers:
+            X-Request-ID:
+              $ref: '#/components/headers/XRequestId'
+            X-Search-Instance:
+              $ref: '#/components/headers/XSearchInstance'
+            X-Worker-ID:
+              $ref: '#/components/headers/XWorkerId'
+            X-Node-ID:
+              $ref: '#/components/headers/XNodeId'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ReadinessResponse'
+        '503':
+          description: Instance is not ready
+          headers:
+            X-Request-ID:
+              $ref: '#/components/headers/XRequestId'
+            X-Search-Instance:
+              $ref: '#/components/headers/XSearchInstance'
+            X-Worker-ID:
+              $ref: '#/components/headers/XWorkerId'
+            X-Node-ID:
+              $ref: '#/components/headers/XNodeId'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ReadinessResponse'
+
+  /status:
+    get:
+      tags:
+        - Operations
+      summary: Retrieve service status and index statistics
+      responses:
+        '200':
+          description: Service status and datamart statistics
+          headers:
+            X-Request-ID:
+              $ref: '#/components/headers/XRequestId'
+            X-Search-Instance:
+              $ref: '#/components/headers/XSearchInstance'
+            X-Worker-ID:
+              $ref: '#/components/headers/XWorkerId'
+            X-Node-ID:
+              $ref: '#/components/headers/XNodeId'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/StatusResponse'
 
   /search:
     get:
+      tags:
+        - Search
       summary: Search indexed books by keyword and optional metadata filters
       parameters:
         - name: q
@@ -53,6 +133,7 @@ paths:
           schema:
             type: string
             example: adventure
+
         - name: author
           in: query
           required: false
@@ -60,13 +141,15 @@ paths:
           schema:
             type: string
             example: Jane Austen
+
         - name: language
           in: query
           required: false
-          description: Optional language filter (ISO code such as 'en', 'es', 'fr' or full name)
+          description: Optional language filter (ISO code or supported full language name)
           schema:
             type: string
             example: en
+
         - name: year
           in: query
           required: false
@@ -75,6 +158,7 @@ paths:
             type: integer
             minimum: 1
             example: 1813
+
         - name: offset
           in: query
           required: false
@@ -83,24 +167,44 @@ paths:
             type: integer
             minimum: 0
             default: 0
+
         - name: limit
           in: query
           required: false
-          description: Maximum number of records returned (default 20, max 100)
+          description: Maximum number of records returned (default 20, maximum 100)
           schema:
             type: integer
             minimum: 1
             maximum: 100
             default: 20
+
       responses:
         '200':
-          description: Paginated search results (returns empty list when no matches exist)
+          description: Paginated search results, including an empty list when no matches exist
+          headers:
+            X-Request-ID:
+              $ref: '#/components/headers/XRequestId'
+            X-Search-Instance:
+              $ref: '#/components/headers/XSearchInstance'
+            X-Worker-ID:
+              $ref: '#/components/headers/XWorkerId'
+            X-Node-ID:
+              $ref: '#/components/headers/XNodeId'
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/SearchResponse'
         '400':
-          description: Missing or invalid query/filter/pagination parameter
+          description: Missing or invalid query, filter, or pagination parameter
+          headers:
+            X-Request-ID:
+              $ref: '#/components/headers/XRequestId'
+            X-Search-Instance:
+              $ref: '#/components/headers/XSearchInstance'
+            X-Worker-ID:
+              $ref: '#/components/headers/XWorkerId'
+            X-Node-ID:
+              $ref: '#/components/headers/XNodeId'
           content:
             application/json:
               schema:
@@ -108,14 +212,18 @@ paths:
 
   /books/{book_id}:
     get:
+      tags:
+        - Search
       summary: Retrieve metadata for a specific indexed book
       parameters:
         - name: book_id
           in: path
           required: true
+          description: Positive book identifier
           schema:
             type: integer
             minimum: 1
+            example: 1342
       responses:
         '200':
           description: Book metadata record
@@ -124,36 +232,113 @@ paths:
               schema:
                 $ref: '#/components/schemas/BookRecord'
         '400':
-          description: Invalid book_id format
+          description: Invalid book_id format or non-positive identifier
         '404':
           description: Book not found in metadata datamart
 
   /search/filters:
     get:
-      summary: Retrieve available filter values (authors, languages, years)
+      tags:
+        - Search
+      summary: Retrieve available filter values
+      description: Returns available authors, normalized languages, and publication years.
       responses:
         '200':
           description: Available filter values
           content:
             application/json:
               schema:
-                type: object
-                properties:
-                  authors:
-                    type: array
-                    items:
-                      type: string
-                  languages:
-                    type: array
-                    items:
-                      type: string
-                  years:
-                    type: array
-                    items:
-                      type: integer
+                $ref: '#/components/schemas/FiltersResponse'
+
+  /internal/cluster:
+    get:
+      tags:
+        - Internal
+      summary: Retrieve internal cluster and storage diagnostics
+      description: >
+        Returns diagnostics from the configured storage implementation.
+        Requires the internal API token. The endpoint is registered only
+        when INTERNAL_API_TOKEN is configured.
+      security:
+        - InternalToken: []
+      responses:
+        '200':
+          description: Cluster and storage diagnostics
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ClusterDiagnostics'
+        '403':
+          description: Missing or invalid internal API token
+        '404':
+          description: Internal endpoint is not registered
+
+  /internal/index/reload:
+    post:
+      tags:
+        - Internal
+      summary: Request an index refresh
+      description: >
+        Requests the Search Service to refresh its index if a new version
+        is available. An optional required version can be supplied.
+        Requires the internal API token.
+      security:
+        - InternalToken: []
+      parameters:
+        - name: X-Required-Index-Version
+          in: header
+          required: false
+          description: Required index version for the instance
+          schema:
+            type: string
+            example: 64755062846a7e342bb89a259c7441f772ef93df0963d3a4328e2ead423a3d22
+      responses:
+        '200':
+          description: Index refresh completed successfully
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/IndexReloadResponse'
+        '403':
+          description: Missing or invalid internal API token
+        '404':
+          description: Internal endpoint is not registered
+        '409':
+          description: Required index version could not be satisfied
 
 components:
+
+  headers:
+
+    XRequestId:
+      description: Request correlation identifier.
+      schema:
+        type: string
+
+    XSearchInstance:
+      description: Search Service instance handling the request.
+      schema:
+        type: string
+
+    XWorkerId:
+      description: Worker identifier handling the request.
+      schema:
+        type: string
+
+    XNodeId:
+      description: Physical or logical node identifier.
+      schema:
+        type: string
+
+  securitySchemes:
+    InternalToken:
+      type: apiKey
+      in: header
+      name: X-Internal-Token
+      description: Shared token used to authenticate internal management requests.
+
   schemas:
+
     BookRecord:
       type: object
       properties:
@@ -182,6 +367,7 @@ components:
           example: adventure
         filters:
           type: object
+          additionalProperties: true
           example:
             language: en
         total:
@@ -197,6 +383,129 @@ components:
           type: array
           items:
             $ref: '#/components/schemas/BookRecord'
+
+    FiltersResponse:
+      type: object
+      properties:
+        authors:
+          type: array
+          items:
+            type: string
+        languages:
+          type: array
+          items:
+            type: string
+        years:
+          type: array
+          items:
+            type: integer
+
+    StatusResponse:
+      type: object
+      properties:
+        service:
+          type: string
+          example: search
+        status:
+          type: string
+          example: running
+        indexed_books:
+          type: integer
+          example: 120
+        indexed_terms:
+          type: integer
+          example: 45200
+        metadata_db_available:
+          type: boolean
+          example: true
+        inverted_index_available:
+          type: boolean
+          example: true
+        instance_id:
+          type: string
+          example: search-node-a-1
+        worker_id:
+          type: string
+          example: worker-a
+        node_id:
+          type: string
+          example: node-a
+        worker_role:
+          type: string
+          example: search
+        architecture:
+          type: string
+          example: local
+        index_version:
+          type: string
+          example: 64755062846a7e342bb89a259c7441f772ef93df0963d3a4328e2ead423a3d22
+        required_index_version:
+          type: string
+          example: ""
+        ready:
+          type: boolean
+          example: true
+
+    ReadinessResponse:
+      type: object
+      properties:
+        service:
+          type: string
+          example: search
+        status:
+          type: string
+          enum:
+            - ready
+            - not_ready
+          example: ready
+        instance_id:
+          type: string
+          example: search-node-a-1
+        worker_id:
+          type: string
+          example: worker-a
+        node_id:
+          type: string
+          example: node-a
+        architecture:
+          type: string
+          example: local
+        index_version:
+          type: string
+          example: 64755062846a7e342bb89a259c7441f772ef93df0963d3a4328e2ead423a3d22
+        required_index_version:
+          type: string
+          example: ""
+        diagnostics:
+          type: object
+          additionalProperties: true
+
+    ClusterDiagnostics:
+      type: object
+      description: >
+        Storage diagnostics returned by store.diagnostics().
+        The exact fields depend on the configured architecture and
+        storage implementation.
+      additionalProperties: true
+
+    IndexReloadResponse:
+      type: object
+      properties:
+        reloaded:
+          type: boolean
+          example: true
+        index_version:
+          type: string
+          example: 64755062846a7e342bb89a259c7441f772ef93df0963d3a4328e2ead423a3d22
+        required_index_version:
+          type: string
+          example: ""
+        ready:
+          type: boolean
+          example: true
+        instance_id:
+          type: string
+          example: search-node-a-1
 
     ErrorResponse:
       type: object

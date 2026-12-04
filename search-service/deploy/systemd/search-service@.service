@@ -1,0 +1,20 @@
+[Unit]
+Description=Mindsweeper Search Service (%i)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=mindsweeper
+Group=mindsweeper
+WorkingDirectory=/opt/mindsweeper/search-service
+EnvironmentFile=/etc/mindsweeper/search-%i.env
+ExecStart=/usr/bin/java -XX:+UseG1GC -jar /opt/mindsweeper/search-service/search-service.jar
+Restart=always
+RestartSec=3
+SuccessExitStatus=143
+TimeoutStopSec=30
+LimitNOFILE=65536
+
+[Install]
+WantedBy=multi-user.target

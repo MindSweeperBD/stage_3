@@ -1,22 +1,25 @@
 #!/usr/bin/env python3
-import argparse
 import hashlib
+from pathlib import Path
 
 
 def main():
-    parser = argparse.ArgumentParser(description="Calculate the Stage 3 search datamart version")
-    parser.add_argument("--metadata-db", required=True)
-    parser.add_argument("--inverted-index", required=True)
-    args = parser.parse_args()
+    root = Path(__file__).resolve().parents[2]
+    metadata_db = root / "book_datamart" / "metadata.db"
+    inverted_index = root / "book_datamart" / "inverted_index.json"
 
     digest = hashlib.sha256()
-    with open(args.metadata_db, "rb") as metadata:
+
+    with open(metadata_db, "rb") as metadata:
         for block in iter(lambda: metadata.read(1024 * 1024), b""):
             digest.update(block)
+
     digest.update(b"\0")
-    with open(args.inverted_index, "rb") as index:
+
+    with open(inverted_index, "rb") as index:
         for block in iter(lambda: index.read(1024 * 1024), b""):
             digest.update(block)
+
     print(digest.hexdigest())
 
 

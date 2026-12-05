@@ -11,7 +11,7 @@ import java.util.UUID;
 public final class ConsulStateRepository {
 
     private static final int MAX_RETRIES = 10;
-
+    private static final int MAX_PIPELINE_ATTEMPTS = 3;
     private final VersionedStore store;
     private final Gson gson = new Gson();
 
@@ -135,8 +135,8 @@ public final class ConsulStateRepository {
                     PipelineRecord.class
             );
 
-            if (record.state() != PipelineState.FAILED) {
-                return Optional.empty();
+            if (record.state() != PipelineState.FAILED || record.attempt() >= MAX_PIPELINE_ATTEMPTS) {
+                        return Optional.empty();
             }
 
             PipelineRecord updated = record.retry(newOwner);
@@ -155,6 +155,70 @@ public final class ConsulStateRepository {
                 "Unable to retry book " + bookId
                         + " due to concurrent updates"
         );
+    }
+
+    
+public boolean markTerminalFailure(
+        int bookId,
+        String taskId,
+        String stage,
+        String error
+) throws IOException, InterruptedException {
+
+    for (int i = 0; i < MAX_RETRIES; i++) {
+
+        var current = store.read(bookId);
+
+        if (current.isEmpty()) {
+            return false;
+        }
+
+        var versioned = current.get();
+
+        PipelineRecord record = gson.fromJson(
+                versioned.json(),
+                PipelineRecord.class
+        );
+
+        if (!record.taskId().equals(taskId)) {
+            return false;
+        }
+
+        boolean validStage = switch (stage) {
+
+            case "INGESTION" ->
+                    record.state() == PipelineState.PENDING
+                    || record.state() == PipelineState.INGESTING;
+
+            case "INDEXING" ->
+                    record.state() == PipelineState.INGESTED
+                    || record.state() == PipelineState.INDEXING;
+
+            default -> false;
+        };
+
+        if (!validStage) {
+            return false;
+        }
+
+        PipelineRecord updated = record.transition(
+                PipelineState.FAILED,
+                error
+        );
+
+        if (store.compareAndSet(
+                bookId,
+                versioned.version(),
+                gson.toJson(updated)
+        )) {
+            return true;
+        }
+    }
+
+    throw new IOException(
+            "Unable to register terminal failure for book "
+                    + bookId
+    );
     }
 
     public Optional<PipelineRecord> reservePublication(

@@ -3,6 +3,7 @@ package com.mindsweeper.control.state;
 import com.mindsweeper.control.PipelineState;
 
 import java.util.Objects;
+import java.util.UUID;
 
 public record PipelineRecord(
         int bookId,
@@ -100,7 +101,7 @@ public record PipelineRecord(
 
         return new PipelineRecord(
                 bookId,
-                taskId,
+                UUID.randomUUID().toString(),
                 PipelineState.PENDING,
                 newOwner,
                 attempt + 1,

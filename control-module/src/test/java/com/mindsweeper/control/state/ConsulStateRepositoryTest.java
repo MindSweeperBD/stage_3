@@ -4,7 +4,7 @@ import com.mindsweeper.control.PipelineState;
 
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
-
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
@@ -137,7 +137,7 @@ class ConsulStateRepositoryTest {
 
         assertEquals(2, retried.attempt());
         assertEquals("node-2", retried.owner());
-        assertEquals(record.taskId(), retried.taskId());
+        assertNotEquals(record.taskId(), retried.taskId());        
         assertEquals(PipelineState.PENDING, retried.state());
         assertNull(retried.lastError());
     }
@@ -177,6 +177,64 @@ class ConsulStateRepositoryTest {
                 repository.retry(123, "node-2").isEmpty()
         );
     }
+
+    
+@Test
+void acceptsEventsFromNewLogicalAttempt() throws Exception {
+
+    var original = repository.claim(
+            123, "node-1"
+    ).orElseThrow();
+
+    assertTrue(repository.transition(
+            123,
+            original.taskId(),
+            1,
+            PipelineState.FAILED,
+            "Simulated worker failure"
+    ));
+
+    var retried = repository.retry(
+            123, "node-2"
+    ).orElseThrow();
+
+    assertNotEquals(
+            original.taskId(),
+            retried.taskId()
+    );
+
+    assertEquals(2, retried.attempt());
+
+    assertFalse(repository.transition(
+            123,
+            original.taskId(),
+            1,
+            PipelineState.INGESTED,
+            null
+    ));
+
+    assertTrue(repository.transition(
+            123,
+            retried.taskId(),
+            2,
+            PipelineState.INGESTING,
+            null
+    ));
+
+    assertTrue(repository.transition(
+            123,
+            retried.taskId(),
+            2,
+            PipelineState.INGESTED,
+            null
+    ));
+
+    assertEquals(
+            PipelineState.INGESTED,
+            repository.get(123).orElseThrow().state()
+    );
+}
+
 
     @Test
     void onlyOneConcurrentClaimSucceeds() throws Exception {

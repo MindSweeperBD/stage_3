@@ -83,12 +83,34 @@ public final class PublicationRecoveryService
 
                 try {
 
-                    if (coordinator.publishPending(bookId)) {
+                    var current = coordinator.getBook(bookId);
 
-                        LOG.info(
-                                "Recovered publication: book={}",
-                                bookId
-                        );
+                    if (current.isEmpty()) {
+                        continue;
+                    }
+
+                    var record = current.orElseThrow();
+
+                    if (record.state() == PipelineState.FAILED) {
+
+                        if (coordinator.retryFailedBook(bookId)) {
+
+                            LOG.info(
+                                    "Recovered failed pipeline: book={}",
+                                    bookId
+                            );
+                        }
+
+                    } else if (record.state()
+                            == PipelineState.PENDING) {
+
+                        if (coordinator.publishPending(bookId)) {
+
+                            LOG.info(
+                                    "Recovered publication: book={}",
+                                    bookId
+                            );
+                        }
                     }
 
                 } catch (InterruptedException e) {

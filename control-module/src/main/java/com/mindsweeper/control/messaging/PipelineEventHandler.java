@@ -21,7 +21,6 @@ public final class PipelineEventHandler {
     public PipelineEventHandler(
             ConsulStateRepository repository
     ) {
-
         this.repository =
                 Objects.requireNonNull(repository);
     }
@@ -54,41 +53,33 @@ public final class PipelineEventHandler {
 
         var record = current.orElseThrow();
 
+        // Ignore events from previous logical attempts.
         if (!record.taskId().equals(event.taskId())) {
 
             LOG.warn(
-                    "Ignoring unrelated task: book={}, task={}",
+                    "Ignoring stale event: book={}, "
+                            + "receivedTask={}, currentTask={}",
                     event.bookId(),
-                    event.taskId()
-            );
-
-            return false;
-        }
-
-        
-        if (record.attempt() != 1) {
-
-            LOG.warn(
-                    "Pipeline retry contract not yet supported: {}",
+                    event.taskId(),
                     record.taskId()
             );
 
             return false;
         }
 
+        // Worker failures may be recovered by ActiveMQ.
+        // They are not necessarily terminal failures.
         if ("FAILED".equals(event.status())) {
 
             LOG.warn(
-                    "Worker failure: task={}, stage={}, "
-                            + "deliveryAttempt={}, error={}",
+                    "Recoverable worker failure: task={}, "
+                            + "stage={}, deliveryAttempt={}, error={}",
                     event.taskId(),
                     event.stage(),
                     event.attempt(),
                     event.message()
             );
 
-            // The broker may automatically redeliver the task.
-            // Do not mark the entire pipeline as failed yet.
             return false;
         }
 
@@ -98,7 +89,8 @@ public final class PipelineEventHandler {
             return false;
         }
 
-        
+        // Indexing events imply successful ingestion.
+        // This also handles out-of-order events.
         if (next == PipelineState.INDEXED
                 || next == PipelineState.INDEXING) {
 
@@ -121,13 +113,17 @@ public final class PipelineEventHandler {
 
         LOG.info(
                 "Pipeline event: book={}, task={}, stage={}, "
-                        + "status={}, worker={}, node={}, applied={}",
+                        + "status={}, worker={}, node={}, "
+                        + "pipelineAttempt={}, deliveryAttempt={}, "
+                        + "applied={}",
                 event.bookId(),
                 event.taskId(),
                 event.stage(),
                 event.status(),
                 event.workerId(),
                 event.nodeId(),
+                record.attempt(),
+                event.attempt(),
                 updated
         );
 
@@ -166,3 +162,4 @@ public final class PipelineEventHandler {
         };
     }
 }
+

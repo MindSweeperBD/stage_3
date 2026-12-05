@@ -1,3 +1,4 @@
+
 package com.mindsweeper.control.worker;
 
 import com.google.gson.Gson;
@@ -16,11 +17,26 @@ import java.util.Set;
 
 public final class WorkerAssignmentService {
 
-    private static final Set<String> SERVICES =
-            Set.of("ingestion", "indexing", "search");
-
     private static final Set<String> ROLES =
             Set.of("ingestion", "indexing", "search", "all");
+
+    private final Map<String, String> services = Map.of(
+            "ingestion",
+            System.getenv().getOrDefault(
+                    "CONTROL_INGESTION_SERVICE",
+                    "ingestion"
+            ),
+            "indexing",
+            System.getenv().getOrDefault(
+                    "CONTROL_INDEXING_SERVICE",
+                    "indexing"
+            ),
+            "search",
+            System.getenv().getOrDefault(
+                    "CONTROL_SEARCH_SERVICE",
+                    "search-service"
+            )
+    );
 
     private final ServiceDiscovery discovery;
     private final DiscoveredServiceClient client;
@@ -54,25 +70,50 @@ public final class WorkerAssignmentService {
 
         List<WorkerStatus> result = new ArrayList<>();
 
-        for (String service : SERVICES) {
+        for (var entry : services.entrySet()) {
+
+            String service = entry.getKey();
+
+            String registeredName = entry.getValue();
 
             for (var instance :
-                    discovery.registered(service)) {
+                    discovery.registered(registeredName)) {
 
                 try {
 
                     String endpoint = switch (service) {
-                        case "search", "indexing" -> "/status";
-                        default -> "/worker/info";
+
+                        case "search", "indexing" ->
+                                "/status";
+
+                        default ->
+                                "/worker/info";
                     };
 
                     var response = client.get(
-                        instance,
-                        endpoint
+                            instance,
+                            endpoint
                     );
 
                     boolean reachable =
                             response.statusCode() == 200;
+
+                    JsonElement information = null;
+
+                    if (reachable) {
+
+                        try {
+
+                            information =
+                                    JsonParser.parseString(
+                                            response.body()
+                                    );
+
+                        } catch (RuntimeException e) {
+
+                            reachable = false;
+                        }
+                    }
 
                     result.add(new WorkerStatus(
                             service,
@@ -81,11 +122,7 @@ public final class WorkerAssignmentService {
                             instance.address(),
                             instance.port(),
                             reachable,
-                            reachable
-                                    ? JsonParser.parseString(
-                                            response.body()
-                                    )
-                                    : null
+                            information
                     ));
 
                 } catch (IOException e) {
@@ -113,7 +150,7 @@ public final class WorkerAssignmentService {
             boolean enabled
     ) throws IOException, InterruptedException {
 
-        if (!SERVICES.contains(service)) {
+        if (!services.containsKey(service)) {
 
             throw new IllegalArgumentException(
                     "Unknown service"
@@ -127,10 +164,6 @@ public final class WorkerAssignmentService {
             );
         }
 
-        /*
-         * A service process can only execute capabilities
-         * implemented by that process.
-         */
         if (!role.equals(service)
                 && !role.equals("all")) {
 
@@ -139,7 +172,11 @@ public final class WorkerAssignmentService {
             );
         }
 
-        var instance = discovery.registered(service)
+        String registeredName =
+                services.get(service);
+
+        var instance = discovery
+                .registered(registeredName)
                 .stream()
                 .filter(item ->
                         item.id().equals(instanceId)
@@ -163,6 +200,17 @@ public final class WorkerAssignmentService {
                 "/worker/role",
                 payload
         );
+
+        if (response.statusCode() == 404
+                || response.statusCode() == 405
+                || response.statusCode() == 501) {
+
+            throw new IOException(
+                    "Worker does not support dynamic "
+                            + "role assignment: "
+                            + instanceId
+            );
+        }
 
         if (response.statusCode() != 200) {
 

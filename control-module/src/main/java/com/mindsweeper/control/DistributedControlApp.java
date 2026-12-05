@@ -1,3 +1,4 @@
+
 package com.mindsweeper.control;
 
 import com.google.gson.Gson;
@@ -74,7 +75,7 @@ public final class DistributedControlApp {
         var client =
                 new DiscoveredServiceClient(discovery);
 
-        // Distributed state management
+        // Distributed state
 
         var store = new ConsulVersionedStore(
                 consul,
@@ -84,12 +85,12 @@ public final class DistributedControlApp {
         var repository =
                 new ConsulStateRepository(store);
 
-        // ActiveMQ task publication
+        // Task publication
 
         var publisher =
                 new ActiveMqTaskPublisher(messaging);
 
-        // Distributed pipeline coordination
+        // Pipeline coordination
 
         var coordinator =
                 new DistributedPipelineCoordinator(
@@ -118,7 +119,7 @@ public final class DistributedControlApp {
                         repository
                 );
 
-        // Automatic publication and task recovery
+        // Automatic recovery
 
         var recovery =
                 new PublicationRecoveryService(
@@ -136,7 +137,7 @@ public final class DistributedControlApp {
                         client
                 );
 
-        // Distributed worker management
+        // Worker management
 
         var assignments =
                 new WorkerAssignmentService(
@@ -154,7 +155,7 @@ public final class DistributedControlApp {
                 )
         );
 
-        // Health endpoint
+        // Liveness
 
         app.get("/health", ctx -> {
 
@@ -166,46 +167,68 @@ public final class DistributedControlApp {
             ));
         });
 
-        // Readiness endpoint
+        // Readiness
 
         app.get("/ready", ctx -> {
 
-            try {
+            boolean consulReady =
+                    isConsulReady(repository);
 
-                repository.listBookIds();
+            boolean eventsReady =
+                    eventConsumer.isReady();
 
-                ctx.json(Map.of(
-                        "status", "ready"
-                ));
+            boolean dlqReady =
+                    dlqConsumer.isReady();
 
-            } catch (Exception e) {
+            boolean ready =
+                    consulReady
+                    && eventsReady
+                    && dlqReady;
 
-                if (e instanceof InterruptedException) {
-
-                    Thread.currentThread().interrupt();
-                }
-
-                ctx.status(503);
-
-                ctx.json(Map.of(
-                        "status", "not_ready"
-                ));
-            }
-        });
-
-        // Control service status
-
-        app.get("/status", ctx -> {
+            ctx.status(ready ? 200 : 503);
 
             ctx.json(Map.of(
                     "service", "control",
-                    "mode", "distributed",
+                    "status", ready
+                            ? "ready"
+                            : "not_ready",
+                    "ready", ready,
+                    "consulReady", consulReady,
+                    "eventConsumerReady", eventsReady,
+                    "dlqConsumerReady", dlqReady,
                     "nodeId", config.nodeId(),
                     "workerId", config.workerId()
             ));
         });
 
-        // Submit a new pipeline task
+        // Service status
+
+        app.get("/status", ctx -> {
+
+            boolean consulReady =
+                    isConsulReady(repository);
+
+            boolean eventsReady =
+                    eventConsumer.isReady();
+
+            boolean dlqReady =
+                    dlqConsumer.isReady();
+
+            ctx.json(Map.of(
+                    "service", "control",
+                    "mode", "distributed",
+                    "nodeId", config.nodeId(),
+                    "workerId", config.workerId(),
+                    "consulReady", consulReady,
+                    "eventConsumerReady", eventsReady,
+                    "dlqConsumerReady", dlqReady,
+                    "ready", consulReady
+                            && eventsReady
+                            && dlqReady
+            ));
+        });
+
+        // Submit pipeline task
 
         app.post("/process/{book_id}", ctx -> {
 
@@ -221,7 +244,7 @@ public final class DistributedControlApp {
             ctx.json(record);
         });
 
-        // Retrieve distributed pipeline state
+        // Retrieve pipeline state
 
         app.get("/state/{book_id}", ctx -> {
 
@@ -245,7 +268,7 @@ public final class DistributedControlApp {
             ctx.json(record.orElseThrow());
         });
 
-        // List all registered pipelines
+        // List registered pipelines
 
         app.get("/pipelines", ctx -> {
 
@@ -261,7 +284,7 @@ public final class DistributedControlApp {
             ctx.json(discovery.ready(service));
         });
 
-        // List available workers
+        // List workers
 
         app.get("/workers", ctx -> {
 
@@ -300,7 +323,7 @@ public final class DistributedControlApp {
                 }
         );
 
-        // Queue a book for periodic processing
+        // Queue book for periodic processing
 
         app.post("/periodic/queue/{book_id}", ctx -> {
 
@@ -320,7 +343,7 @@ public final class DistributedControlApp {
             );
         });
 
-        // Trigger a manual recovery cycle
+        // Trigger recovery cycle
 
         app.post("/periodic/run", ctx -> {
 
@@ -448,14 +471,6 @@ public final class DistributedControlApp {
         Runtime.getRuntime().addShutdownHook(
                 new Thread(() -> {
 
-                    recovery.close();
-
-                    verification.close();
-
-                    eventConsumer.close();
-
-                    dlqConsumer.close();
-
                     try {
 
                         discovery.deregister(
@@ -470,6 +485,14 @@ public final class DistributedControlApp {
                         );
                     }
 
+                    recovery.close();
+
+                    verification.close();
+
+                    eventConsumer.close();
+
+                    dlqConsumer.close();
+
                     app.stop();
 
                 }, "distributed-control-shutdown")
@@ -482,6 +505,28 @@ public final class DistributedControlApp {
                 config.workerId(),
                 port
         );
+    }
+
+    private static boolean isConsulReady(
+            ConsulStateRepository repository
+    ) {
+
+        try {
+
+            repository.listBookIds();
+
+            return true;
+
+        } catch (InterruptedException e) {
+
+            Thread.currentThread().interrupt();
+
+            return false;
+
+        } catch (Exception e) {
+
+            return false;
+        }
     }
 
     private static int parseBookId(String value) {
@@ -498,4 +543,3 @@ public final class DistributedControlApp {
         return id;
     }
 }
-

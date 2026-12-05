@@ -61,9 +61,14 @@ public final class WorkerAssignmentService {
 
                 try {
 
+                    String endpoint = switch (service) {
+                        case "search", "indexing" -> "/status";
+                        default -> "/worker/info";
+                    };
+
                     var response = client.get(
-                            instance,
-                            "/worker/info"
+                        instance,
+                        endpoint
                     );
 
                     boolean reachable =

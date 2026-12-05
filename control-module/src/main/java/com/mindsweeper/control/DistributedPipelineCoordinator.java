@@ -25,6 +25,7 @@ public final class DistributedPipelineCoordinator {
     private static final long DEFAULT_LEASE_MS =
             30_000;
 
+    private static final int MAX_PIPELINE_ATTEMPTS = 3;
     private final ConsulStateRepository repository;
     private final TaskPublisher publisher;
     private final String coordinatorId;
@@ -71,6 +72,58 @@ public final class DistributedPipelineCoordinator {
         this.publicationLeaseMs =
                 publicationLeaseMs;
     }
+
+    
+    public boolean retryFailedBook(int bookId)
+        throws IOException,
+        InterruptedException,
+        JMSException {
+
+        var current = repository.get(bookId);
+
+        if (current.isEmpty()) {
+            return false;
+        }
+
+        PipelineRecord record = current.orElseThrow();
+
+        if (record.state() != PipelineState.FAILED) {
+            return false;
+        }
+
+        if (record.attempt() >= MAX_PIPELINE_ATTEMPTS) {
+
+            LOG.warn(
+                "Retry limit reached: book={}, attempts={}",
+                bookId,
+                record.attempt()
+            );
+
+            return false;
+        }
+
+        var retried = repository.retry(
+            bookId,
+            coordinatorId
+        );
+
+        if (retried.isEmpty()) {
+            return false;
+        }
+
+        LOG.info(
+            "Pipeline recovered: book={}, oldTask={}, "
+                    + "newTask={}, attempt={}",
+            bookId,
+            record.taskId(),
+            retried.get().taskId(),
+            retried.get().attempt()
+        );
+
+        publishPending(bookId);
+
+        return true;
+        }
 
     public PipelineRecord submitBook(int bookId)
             throws IOException,

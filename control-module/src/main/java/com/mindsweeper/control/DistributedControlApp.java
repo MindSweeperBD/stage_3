@@ -65,12 +65,16 @@ public final class DistributedControlApp {
                         config.nodeId()
                 );
 
+        // Consul infrastructure
+
         var consul = new ConsulHttp(config);
 
         var discovery = new ServiceDiscovery(consul);
 
         var client =
                 new DiscoveredServiceClient(discovery);
+
+        // Distributed state management
 
         var store = new ConsulVersionedStore(
                 consul,
@@ -80,8 +84,12 @@ public final class DistributedControlApp {
         var repository =
                 new ConsulStateRepository(store);
 
+        // ActiveMQ task publication
+
         var publisher =
                 new ActiveMqTaskPublisher(messaging);
+
+        // Distributed pipeline coordination
 
         var coordinator =
                 new DistributedPipelineCoordinator(
@@ -90,6 +98,8 @@ public final class DistributedControlApp {
                         config.workerId(),
                         publicationLease
                 );
+
+        // Pipeline event processing
 
         var eventHandler =
                 new PipelineEventHandler(repository);
@@ -100,6 +110,16 @@ public final class DistributedControlApp {
                         eventHandler
                 );
 
+        // Terminal failure detection
+
+        var dlqConsumer =
+                new DeadLetterQueueConsumer(
+                        messaging,
+                        repository
+                );
+
+        // Automatic publication and task recovery
+
         var recovery =
                 new PublicationRecoveryService(
                         coordinator,
@@ -107,12 +127,16 @@ public final class DistributedControlApp {
                         recoveryInterval
                 );
 
+        // Search verification
+
         var verification =
                 new SearchVerificationService(
                         repository,
                         discovery,
                         client
                 );
+
+        // Distributed worker management
 
         var assignments =
                 new WorkerAssignmentService(
@@ -122,11 +146,15 @@ public final class DistributedControlApp {
 
         var gson = new Gson();
 
+        // HTTP API
+
         Javalin app = Javalin.create(configuration ->
                 configuration.jsonMapper(
                         new GsonJsonMapper()
                 )
         );
+
+        // Health endpoint
 
         app.get("/health", ctx -> {
 
@@ -137,6 +165,8 @@ public final class DistributedControlApp {
                     "workerId", config.workerId()
             ));
         });
+
+        // Readiness endpoint
 
         app.get("/ready", ctx -> {
 
@@ -163,6 +193,8 @@ public final class DistributedControlApp {
             }
         });
 
+        // Control service status
+
         app.get("/status", ctx -> {
 
             ctx.json(Map.of(
@@ -172,6 +204,8 @@ public final class DistributedControlApp {
                     "workerId", config.workerId()
             ));
         });
+
+        // Submit a new pipeline task
 
         app.post("/process/{book_id}", ctx -> {
 
@@ -186,6 +220,8 @@ public final class DistributedControlApp {
 
             ctx.json(record);
         });
+
+        // Retrieve distributed pipeline state
 
         app.get("/state/{book_id}", ctx -> {
 
@@ -209,10 +245,14 @@ public final class DistributedControlApp {
             ctx.json(record.orElseThrow());
         });
 
+        // List all registered pipelines
+
         app.get("/pipelines", ctx -> {
 
             ctx.json(repository.listBookIds());
         });
+
+        // Dynamic service discovery
 
         app.get("/discovery/{service}", ctx -> {
 
@@ -221,10 +261,14 @@ public final class DistributedControlApp {
             ctx.json(discovery.ready(service));
         });
 
+        // List available workers
+
         app.get("/workers", ctx -> {
 
             ctx.json(assignments.listWorkers());
         });
+
+        // Worker role assignment
 
         app.post(
                 "/workers/{service}/{instance_id}/role",
@@ -256,6 +300,8 @@ public final class DistributedControlApp {
                 }
         );
 
+        // Queue a book for periodic processing
+
         app.post("/periodic/queue/{book_id}", ctx -> {
 
             int bookId = parseBookId(
@@ -274,6 +320,8 @@ public final class DistributedControlApp {
             );
         });
 
+        // Trigger a manual recovery cycle
+
         app.post("/periodic/run", ctx -> {
 
             recovery.recover();
@@ -283,6 +331,8 @@ public final class DistributedControlApp {
             ));
         });
 
+        // Periodic recovery configuration
+
         app.get("/periodic/status", ctx -> {
 
             ctx.json(Map.of(
@@ -290,6 +340,8 @@ public final class DistributedControlApp {
                     "intervalMs", recoveryInterval
             ));
         });
+
+        // Exception handling
 
         app.exception(
                 IllegalArgumentException.class,
@@ -309,7 +361,10 @@ public final class DistributedControlApp {
                 IOException.class,
                 (e, ctx) -> {
 
-                    LOG.warn("Distributed operation failed", e);
+                    LOG.warn(
+                            "Distributed operation failed",
+                            e
+                    );
 
                     ctx.status(503);
 
@@ -323,7 +378,10 @@ public final class DistributedControlApp {
                 JMSException.class,
                 (e, ctx) -> {
 
-                    LOG.warn("Broker operation failed", e);
+                    LOG.warn(
+                            "Broker operation failed",
+                            e
+                    );
 
                     ctx.status(503);
 
@@ -349,9 +407,13 @@ public final class DistributedControlApp {
                 }
         );
 
+        // Application startup
+
         try {
 
             eventConsumer.start();
+
+            dlqConsumer.start();
 
             app.start(port);
 
@@ -374,10 +436,14 @@ public final class DistributedControlApp {
 
             eventConsumer.close();
 
+            dlqConsumer.close();
+
             app.stop();
 
             throw e;
         }
+
+        // Graceful shutdown
 
         Runtime.getRuntime().addShutdownHook(
                 new Thread(() -> {
@@ -387,6 +453,8 @@ public final class DistributedControlApp {
                     verification.close();
 
                     eventConsumer.close();
+
+                    dlqConsumer.close();
 
                     try {
 
@@ -430,3 +498,4 @@ public final class DistributedControlApp {
         return id;
     }
 }
+

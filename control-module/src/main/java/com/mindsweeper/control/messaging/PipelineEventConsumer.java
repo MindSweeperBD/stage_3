@@ -21,15 +21,19 @@ public final class PipelineEventConsumer
                     PipelineEventConsumer.class
             );
 
+    private static final long RECONNECT_DELAY_MS = 2000;
+    private static final long RECEIVE_TIMEOUT_MS = 1000;
+
     private final MessagingConfig config;
     private final PipelineEventHandler handler;
     private final ConnectionFactory factory;
 
     private final Gson gson = new Gson();
 
-    private Connection connection;
-    private Session session;
-    private MessageConsumer consumer;
+    private volatile boolean running;
+    private volatile boolean ready;
+
+    private Thread worker;
 
     public PipelineEventConsumer(
             MessagingConfig config,
@@ -77,53 +81,120 @@ public final class PipelineEventConsumer
         return factory;
     }
 
-    public synchronized void start()
-            throws JMSException {
+    public synchronized void start() {
 
-        if (connection != null) {
+        if (running) {
             return;
         }
 
-        try {
+        running = true;
 
-            connection = factory.createConnection();
+        worker = new Thread(
+                this::consumeLoop,
+                "pipeline-event-consumer"
+        );
 
-            session = connection.createSession(
-                    true,
-                    Session.SESSION_TRANSACTED
-            );
-
-            var queue = session.createQueue(
-                    config.eventsQueue()
-            );
-
-            consumer = session.createConsumer(queue);
-
-            consumer.setMessageListener(
-                    this::handleMessage
-            );
-
-            connection.start();
-
-            LOG.info(
-                    "Listening for pipeline events on {}",
-                    config.eventsQueue()
-            );
-
-        } catch (JMSException e) {
-
-            close();
-            throw e;
-        }
+        worker.setDaemon(true);
+        worker.start();
     }
 
-    private void handleMessage(Message message) {
+    private void consumeLoop() {
+
+        while (running) {
+
+            try (
+                    Connection connection =
+                            factory.createConnection();
+
+                    Session session =
+                            connection.createSession(
+                                    true,
+                                    Session.SESSION_TRANSACTED
+                            );
+
+                    MessageConsumer consumer =
+                            session.createConsumer(
+                                    session.createQueue(
+                                            config.eventsQueue()
+                                    )
+                            )
+            ) {
+
+                connection.setExceptionListener(e -> {
+
+                    ready = false;
+
+                    LOG.warn(
+                            "Pipeline broker connection lost",
+                            e
+                    );
+                });
+
+                connection.start();
+
+                ready = true;
+
+                LOG.info(
+                        "Connected to pipeline events queue: {}",
+                        config.eventsQueue()
+                );
+
+                while (running && ready) {
+
+                    Message message = consumer.receive(
+                            RECEIVE_TIMEOUT_MS
+                    );
+
+                    if (message != null) {
+                        handleMessage(message, session);
+                    }
+                }
+
+            } catch (Exception e) {
+
+                if (running) {
+
+                    LOG.warn(
+                            "Pipeline consumer disconnected. "
+                                    + "Reconnecting...",
+                            e
+                    );
+                }
+
+            } finally {
+
+                ready = false;
+            }
+
+            if (running) {
+
+                try {
+
+                    Thread.sleep(RECONNECT_DELAY_MS);
+
+                } catch (InterruptedException e) {
+
+                    Thread.currentThread().interrupt();
+                    break;
+                }
+            }
+        }
+
+        ready = false;
+    }
+
+    private void handleMessage(
+            Message message,
+            Session session
+    ) throws JMSException {
 
         try {
 
             if (!(message instanceof TextMessage text)) {
 
-                LOG.warn("Ignoring non-text pipeline event");
+                LOG.warn(
+                        "Ignoring non-text pipeline event"
+                );
 
                 session.commit();
                 return;
@@ -140,7 +211,7 @@ public final class PipelineEventConsumer
 
             } catch (JsonParseException e) {
 
-                LOG.error(
+                LOG.warn(
                         "Malformed pipeline event",
                         e
                 );
@@ -157,7 +228,9 @@ public final class PipelineEventConsumer
 
             Thread.currentThread().interrupt();
 
-            rollback();
+            session.rollback();
+
+            ready = false;
 
         } catch (Exception e) {
 
@@ -166,61 +239,35 @@ public final class PipelineEventConsumer
                     e
             );
 
-            rollback();
+            session.rollback();
         }
     }
 
-    private void rollback() {
+    public boolean isReady() {
 
-        try {
-
-            if (session != null) {
-                session.rollback();
-            }
-
-        } catch (JMSException e) {
-
-            LOG.error(
-                    "Unable to roll back event consumption",
-                    e
-            );
-        }
+        return running && ready;
     }
 
     @Override
     public synchronized void close() {
 
-        if (consumer != null) {
+        running = false;
+        ready = false;
+
+        if (worker != null) {
+
+            worker.interrupt();
 
             try {
-                consumer.close();
-            } catch (JMSException e) {
-                LOG.warn("Consumer close failed", e);
+
+                worker.join(5000);
+
+            } catch (InterruptedException e) {
+
+                Thread.currentThread().interrupt();
             }
 
-            consumer = null;
-        }
-
-        if (session != null) {
-
-            try {
-                session.close();
-            } catch (JMSException e) {
-                LOG.warn("Session close failed", e);
-            }
-
-            session = null;
-        }
-
-        if (connection != null) {
-
-            try {
-                connection.close();
-            } catch (JMSException e) {
-                LOG.warn("Connection close failed", e);
-            }
-
-            connection = null;
+            worker = null;
         }
     }
 }

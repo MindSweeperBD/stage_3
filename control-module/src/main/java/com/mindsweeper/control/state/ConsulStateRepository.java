@@ -1,363 +1,256 @@
 package com.mindsweeper.control.state;
 
-import com.google.gson.Gson;
 import com.mindsweeper.control.PipelineState;
-import java.util.List;
-import java.io.IOException;
-import java.util.Objects;
-import java.util.Optional;
-import java.util.UUID;
 
-public final class ConsulStateRepository {
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
 
-    private static final int MAX_RETRIES = 10;
-    private static final int MAX_PIPELINE_ATTEMPTS = 3;
-    private final VersionedStore store;
-    private final Gson gson = new Gson();
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
 
-    public ConsulStateRepository(VersionedStore store) {
+import static org.junit.jupiter.api.Assertions.*;
 
-        this.store = Objects.requireNonNull(store);
-    }
+class ConsulStateRepositoryTest {
 
-    public Optional<PipelineRecord> get(int bookId)
-            throws IOException, InterruptedException {
+    private ConsulStateRepository repository;
 
-        return store.read(bookId)
-                .map(value -> gson.fromJson(
-                        value.json(),
-                        PipelineRecord.class
-                ));
-    }
+    @BeforeEach
+    void setUp() {
 
-    public Optional<PipelineRecord> claim(
-            int bookId,
-            String owner
-    ) throws IOException, InterruptedException {
-
-        PipelineRecord record = PipelineRecord.create(
-                bookId,
-                UUID.randomUUID().toString(),
-                owner
-        );
-
-        boolean created = store.compareAndSet(
-                bookId,
-                0,
-                gson.toJson(record)
-        );
-
-        return created
-                ? Optional.of(record)
-                : Optional.empty();
-    }
-
-    public boolean transition(
-            int bookId,
-            String taskId,
-            int attempt,
-            PipelineState next,
-            String error
-    ) throws IOException, InterruptedException {
-
-        Objects.requireNonNull(taskId);
-        Objects.requireNonNull(next);
-
-        for (int i = 0; i < MAX_RETRIES; i++) {
-
-            var current = store.read(bookId);
-
-            if (current.isEmpty()) {
-                return false;
-            }
-
-            var versioned = current.get();
-
-            PipelineRecord record = gson.fromJson(
-                    versioned.json(),
-                    PipelineRecord.class
-            );
-
-            if (!record.taskId().equals(taskId)
-                    || record.attempt() != attempt) {
-
-                return false;
-            }
-
-            if (!PipelineTransitions.isAllowed(
-                    record.state(),
-                    next
-            )) {
-
-                return false;
-            }
-
-            PipelineRecord updated = record.transition(
-                    next,
-                    next == PipelineState.FAILED
-                            ? error
-                            : null
-            );
-
-            if (store.compareAndSet(
-                    bookId,
-                    versioned.version(),
-                    gson.toJson(updated)
-            )) {
-
-                return true;
-            }
-        }
-
-        throw new IOException(
-                "Too many concurrent state updates for book "
-                        + bookId
+        repository = new ConsulStateRepository(
+                new InMemoryVersionedStore()
         );
     }
 
-    public Optional<PipelineRecord> retry(
-            int bookId,
-            String newOwner
-    ) throws IOException, InterruptedException {
+    @Test
+    void createsNewPipelineRecord() throws Exception {
 
-        for (int i = 0; i < MAX_RETRIES; i++) {
+        var result = repository.claim(123, "node-1");
 
-            var current = store.read(bookId);
+        assertTrue(result.isPresent());
 
-            if (current.isEmpty()) {
-                return Optional.empty();
-            }
+        var record = result.orElseThrow();
 
-            var versioned = current.get();
+        assertEquals(123, record.bookId());
+        assertEquals("node-1", record.owner());
+        assertEquals(1, record.attempt());
+        assertEquals(PipelineState.PENDING, record.state());
+    }
 
-            PipelineRecord record = gson.fromJson(
-                    versioned.json(),
-                    PipelineRecord.class
-            );
+    @Test
+    void rejectsDuplicateClaim() throws Exception {
 
-            if (record.state() != PipelineState.FAILED || record.attempt() >= MAX_PIPELINE_ATTEMPTS) {
-                        return Optional.empty();
-            }
+        assertTrue(
+                repository.claim(123, "node-1").isPresent()
+        );
 
-            PipelineRecord updated = record.retry(newOwner);
-
-            if (store.compareAndSet(
-                    bookId,
-                    versioned.version(),
-                    gson.toJson(updated)
-            )) {
-
-                return Optional.of(updated);
-            }
-        }
-
-        throw new IOException(
-                "Unable to retry book " + bookId
-                        + " due to concurrent updates"
+        assertTrue(
+                repository.claim(123, "node-2").isEmpty()
         );
     }
 
-    
-public boolean markTerminalFailure(
-        int bookId,
-        String taskId,
-        String stage,
-        String error
-) throws IOException, InterruptedException {
+    @Test
+    void acceptsValidTransition() throws Exception {
 
-    for (int i = 0; i < MAX_RETRIES; i++) {
+        var record = repository.claim(
+                123, "node-1"
+        ).orElseThrow();
 
-        var current = store.read(bookId);
+        assertTrue(repository.transition(
+                123,
+                record.taskId(),
+                record.attempt(),
+                PipelineState.INGESTING,
+                null
+        ));
 
-        if (current.isEmpty()) {
-            return false;
-        }
-
-        var versioned = current.get();
-
-        PipelineRecord record = gson.fromJson(
-                versioned.json(),
-                PipelineRecord.class
+        assertEquals(
+                PipelineState.INGESTING,
+                repository.get(123).orElseThrow().state()
         );
+    }
 
-        if (!record.taskId().equals(taskId)) {
-            return false;
-        }
+    @Test
+    void rejectsInvalidTransition() throws Exception {
 
-        boolean validStage = switch (stage) {
+        var record = repository.claim(
+                123, "node-1"
+        ).orElseThrow();
 
-            case "INGESTION" ->
-                    record.state() == PipelineState.PENDING
-                    || record.state() == PipelineState.INGESTING;
+        assertFalse(repository.transition(
+                123,
+                record.taskId(),
+                record.attempt(),
+                PipelineState.VERIFIED,
+                null
+        ));
 
-            case "INDEXING" ->
-                    record.state() == PipelineState.INGESTED
-                    || record.state() == PipelineState.INDEXING;
+        assertEquals(
+                PipelineState.PENDING,
+                repository.get(123).orElseThrow().state()
+        );
+    }
 
-            default -> false;
-        };
+    @Test
+    void rejectsDuplicateEvent() throws Exception {
 
-        if (!validStage) {
-            return false;
-        }
+        var record = repository.claim(
+                123, "node-1"
+        ).orElseThrow();
 
-        PipelineRecord updated = record.transition(
+        assertTrue(repository.transition(
+                123,
+                record.taskId(),
+                record.attempt(),
+                PipelineState.INGESTED,
+                null
+        ));
+
+        assertFalse(repository.transition(
+                123,
+                record.taskId(),
+                record.attempt(),
+                PipelineState.INGESTED,
+                null
+        ));
+    }
+
+    @Test
+    void retriesFailedTask() throws Exception {
+
+        var record = repository.claim(
+                123, "node-1"
+        ).orElseThrow();
+
+        assertTrue(repository.transition(
+                123,
+                record.taskId(),
+                1,
                 PipelineState.FAILED,
-                error
+                "Simulated failure"
+        ));
+
+        var retried = repository.retry(
+                123, "node-2"
+        ).orElseThrow();
+
+        assertEquals(2, retried.attempt());
+        assertEquals("node-2", retried.owner());
+
+        assertNotEquals(
+                record.taskId(),
+                retried.taskId()
         );
 
-        if (store.compareAndSet(
-                bookId,
-                versioned.version(),
-                gson.toJson(updated)
-        )) {
-            return true;
-        }
+        assertEquals(
+                PipelineState.PENDING,
+                retried.state()
+        );
+
+        assertNull(retried.lastError());
     }
 
-    throw new IOException(
-            "Unable to register terminal failure for book "
-                    + bookId
-    );
+    @Test
+    void rejectsEventFromPreviousAttempt()
+            throws Exception {
+
+        var record = repository.claim(
+                123, "node-1"
+        ).orElseThrow();
+
+        assertTrue(repository.transition(
+                123,
+                record.taskId(),
+                1,
+                PipelineState.FAILED,
+                "Simulated failure"
+        ));
+
+        repository.retry(
+                123, "node-2"
+        ).orElseThrow();
+
+        assertFalse(repository.transition(
+                123,
+                record.taskId(),
+                1,
+                PipelineState.INGESTED,
+                null
+        ));
     }
 
-    public Optional<PipelineRecord> reservePublication(
-            int bookId,
-            String publisherId,
-            long leaseDurationMs
-    ) throws IOException, InterruptedException {
+    @Test
+    void rejectsRetryOfActiveTask()
+            throws Exception {
 
-        Objects.requireNonNull(publisherId);
+        repository.claim(123, "node-1");
 
-        if (publisherId.isBlank()
-                || leaseDurationMs <= 0) {
-
-            throw new IllegalArgumentException(
-                    "Invalid publication reservation"
-            );
-        }
-
-        for (int i = 0; i < MAX_RETRIES; i++) {
-
-            var current = store.read(bookId);
-
-            if (current.isEmpty()) {
-                return Optional.empty();
-            }
-
-            var versioned = current.get();
-
-            PipelineRecord record = gson.fromJson(
-                    versioned.json(),
-                    PipelineRecord.class
-            );
-
-            if (record.state() != PipelineState.PENDING) {
-                return Optional.empty();
-            }
-
-            if (record.publicationState()
-                    == PublicationState.PUBLISHED) {
-
-                return Optional.empty();
-            }
-
-            long now = System.currentTimeMillis();
-
-            if (record.publicationState()
-                    == PublicationState.PUBLISHING
-                    && record.publicationLeaseUntil() > now) {
-
-                return Optional.empty();
-            }
-
-            PipelineRecord updated =
-                    record.reservePublication(
-                            publisherId,
-                            now + leaseDurationMs
-                    );
-
-            if (store.compareAndSet(
-                    bookId,
-                    versioned.version(),
-                    gson.toJson(updated)
-            )) {
-
-                return Optional.of(updated);
-            }
-        }
-
-        throw new IOException(
-                "Unable to reserve publication for book "
-                        + bookId
+        assertTrue(
+                repository.retry(123, "node-2").isEmpty()
         );
     }
 
-    public boolean markPublished(
-            int bookId,
-            String taskId,
-            int attempt,
-            String publisherId
-    ) throws IOException, InterruptedException {
+    @Test
+    void onlyOneConcurrentClaimSucceeds()
+            throws Exception {
 
-        for (int i = 0; i < MAX_RETRIES; i++) {
+        var sharedStore = new InMemoryVersionedStore();
 
-            var current = store.read(bookId);
+        var coordinatorA =
+                new ConsulStateRepository(sharedStore);
 
-            if (current.isEmpty()) {
-                return false;
-            }
+        var coordinatorB =
+                new ConsulStateRepository(sharedStore);
 
-            var versioned = current.get();
+        var executor = Executors.newFixedThreadPool(2);
 
-            PipelineRecord record = gson.fromJson(
-                    versioned.json(),
-                    PipelineRecord.class
+        var start = new CountDownLatch(1);
+
+        try {
+
+            var first = executor.submit(() -> {
+
+                start.await();
+
+                return coordinatorA.claim(
+                        123, "node-1"
+                ).isPresent();
+            });
+
+            var second = executor.submit(() -> {
+
+                start.await();
+
+                return coordinatorB.claim(
+                        123, "node-2"
+                ).isPresent();
+            });
+
+            start.countDown();
+
+            boolean a = first.get(
+                    5, TimeUnit.SECONDS
             );
 
-            if (!record.taskId().equals(taskId)
-                    || record.attempt() != attempt) {
+            boolean b = second.get(
+                    5, TimeUnit.SECONDS
+            );
 
-                return false;
-            }
+            assertTrue(a ^ b);
 
-            if (record.publicationState()
-                    == PublicationState.PUBLISHED) {
+            assertTrue(
+                    coordinatorA.get(123).isPresent()
+            );
 
-                return true;
-            }
+            assertEquals(
+                    coordinatorA.get(123),
+                    coordinatorB.get(123)
+            );
 
-            if (record.publicationState()
-                    != PublicationState.PUBLISHING
-                    || !Objects.equals(
-                            record.publisher(),
-                            publisherId
-                    )) {
+        } finally {
 
-                return false;
-            }
-
-            PipelineRecord updated =
-                    record.markPublished();
-
-            if (store.compareAndSet(
-                    bookId,
-                    versioned.version(),
-                    gson.toJson(updated)
-            )) {
-
-                return true;
-            }
+            executor.shutdownNow();
         }
-
-        throw new IOException(
-                "Unable to confirm publication for book "
-                        + bookId
-        );
     }
-    public List<Integer> listBookIds()
-        throws IOException, InterruptedException {
-
-    return store.listBookIds();
-}
 }

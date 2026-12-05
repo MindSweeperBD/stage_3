@@ -1,3 +1,4 @@
+
 package com.mindsweeper.control;
 
 import com.mindsweeper.control.discovery.ServiceDiscovery;
@@ -24,8 +25,12 @@ public final class SearchVerificationService
     private final ServiceDiscovery discovery;
     private final DiscoveredServiceClient client;
 
+    private final String searchServiceName;
+
     private final ScheduledExecutorService executor =
             Executors.newSingleThreadScheduledExecutor();
+
+    private boolean started;
 
     public SearchVerificationService(
             ConsulStateRepository repository,
@@ -33,12 +38,30 @@ public final class SearchVerificationService
             DiscoveredServiceClient client
     ) {
 
-        this.repository = Objects.requireNonNull(repository);
-        this.discovery = Objects.requireNonNull(discovery);
-        this.client = Objects.requireNonNull(client);
+        this.repository =
+                Objects.requireNonNull(repository);
+
+        this.discovery =
+                Objects.requireNonNull(discovery);
+
+        this.client =
+                Objects.requireNonNull(client);
+
+        this.searchServiceName =
+                System.getenv().getOrDefault(
+                        "CONTROL_SEARCH_SERVICE",
+                        "search-service"
+                );
+
+        if (searchServiceName.isBlank()) {
+
+            throw new IllegalArgumentException(
+                    "Invalid search service name"
+            );
+        }
     }
 
-    public void start(long intervalMs) {
+    public synchronized void start(long intervalMs) {
 
         if (intervalMs <= 0) {
 
@@ -47,11 +70,24 @@ public final class SearchVerificationService
             );
         }
 
+        if (started) {
+
+            return;
+        }
+
         executor.scheduleWithFixedDelay(
                 this::verify,
                 intervalMs,
                 intervalMs,
                 TimeUnit.MILLISECONDS
+        );
+
+        started = true;
+
+        LOG.info(
+                "Search verification started: service={}, interval={}",
+                searchServiceName,
+                intervalMs
         );
     }
 
@@ -59,19 +95,27 @@ public final class SearchVerificationService
 
         try {
 
-            var instances = discovery.ready("search");
+            var instances =
+                    discovery.ready(searchServiceName);
 
             if (instances.isEmpty()) {
+
                 return;
             }
 
             for (int bookId : repository.listBookIds()) {
+
+                if (Thread.currentThread().isInterrupted()) {
+
+                    return;
+                }
 
                 try {
 
                     var current = repository.get(bookId);
 
                     if (current.isEmpty()) {
+
                         continue;
                     }
 
@@ -95,24 +139,38 @@ public final class SearchVerificationService
                         if (response.statusCode() != 200) {
 
                             visibleEverywhere = false;
+
                             break;
                         }
                     }
 
                     if (visibleEverywhere) {
 
-                        repository.transition(
-                                bookId,
-                                record.taskId(),
-                                record.attempt(),
-                                PipelineState.VERIFIED,
-                                null
-                        );
+                        boolean verified =
+                                repository.transition(
+                                        bookId,
+                                        record.taskId(),
+                                        record.attempt(),
+                                        PipelineState.VERIFIED,
+                                        null
+                                );
+
+                        if (verified) {
+
+                            LOG.info(
+                                    "Book verified: book={}, "
+                                            + "service={}, instances={}",
+                                    bookId,
+                                    searchServiceName,
+                                    instances.size()
+                            );
+                        }
                     }
 
                 } catch (InterruptedException e) {
 
                     Thread.currentThread().interrupt();
+
                     return;
 
                 } catch (Exception e) {

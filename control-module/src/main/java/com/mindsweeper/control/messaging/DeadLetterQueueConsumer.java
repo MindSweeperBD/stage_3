@@ -8,6 +8,7 @@ import com.mindsweeper.control.state.ConsulStateRepository;
 import jakarta.jms.*;
 
 import org.apache.activemq.ActiveMQConnectionFactory;
+import org.apache.activemq.RedeliveryPolicy;
 import org.apache.activemq.command.ActiveMQMessage;
 import org.apache.activemq.command.ActiveMQDestination;
 
@@ -23,6 +24,9 @@ public final class DeadLetterQueueConsumer
             LoggerFactory.getLogger(
                     DeadLetterQueueConsumer.class
             );
+
+    private static final long RECONNECT_DELAY_MS = 2000;
+    private static final long RECEIVE_TIMEOUT_MS = 1000;
 
     private final MessagingConfig config;
     private final ConsulStateRepository repository;
@@ -41,10 +45,16 @@ public final class DeadLetterQueueConsumer
                     "indexing.tasks"
             );
 
-    private Connection connection;
-    private Session session;
-    private MessageConsumer consumer;
-    private MessageProducer quarantine;
+    private final String quarantineQueue =
+            System.getenv().getOrDefault(
+                    "ACTIVEMQ_QUARANTINE_QUEUE",
+                    "control.dlq.quarantine"
+            );
+
+    private volatile boolean running;
+    private volatile boolean ready;
+
+    private Thread worker;
 
     public DeadLetterQueueConsumer(
             MessagingConfig config,
@@ -55,62 +65,157 @@ public final class DeadLetterQueueConsumer
 
         this.repository =
                 Objects.requireNonNull(repository);
+
+        if (dlqName.equals(quarantineQueue)) {
+
+            throw new IllegalArgumentException(
+                    "DLQ and quarantine queue must differ"
+            );
+        }
     }
 
-    public synchronized void start()
-            throws JMSException {
+    public synchronized void start() {
 
-        if (connection != null) {
+        if (running) {
             return;
         }
 
-        try {
+        running = true;
 
-            var factory =
-                    new ActiveMQConnectionFactory(
-                            config.brokerUrl()
-                    );
+        worker = new Thread(
+                this::consumeLoop,
+                "dead-letter-queue-consumer"
+        );
 
-            connection = factory.createConnection();
-
-            session = connection.createSession(
-                    true,
-                    Session.SESSION_TRANSACTED
-            );
-
-            consumer = session.createConsumer(
-                    session.createQueue(dlqName)
-            );
-
-            quarantine = session.createProducer(
-                    session.createQueue(
-                            "control.dlq.quarantine"
-                    )
-            );
-
-            quarantine.setDeliveryMode(
-                    DeliveryMode.PERSISTENT
-            );
-
-            consumer.setMessageListener(
-                    this::handleMessage
-            );
-
-            connection.start();
-
-            LOG.info(
-                    "Listening for terminal failures on {}",
-                    dlqName
-            );
-
-        } catch (JMSException e) {
-
-            close();
-            throw e;
-        }
+        worker.setDaemon(true);
+        worker.start();
     }
 
-    private void handleMessage(Message message) {
+    private void consumeLoop() {
+
+        var factory =
+                new ActiveMQConnectionFactory(
+                        config.brokerUrl()
+                );
+
+        var policy = new RedeliveryPolicy();
+
+        // Do not discard terminal messages when
+        // Consul is temporarily unavailable.
+        policy.setMaximumRedeliveries(-1);
+
+        policy.setInitialRedeliveryDelay(
+                config.redeliveryDelayMs()
+        );
+
+        policy.setRedeliveryDelay(
+                config.redeliveryDelayMs()
+        );
+
+        factory.setRedeliveryPolicy(policy);
+
+        while (running) {
+
+            try (
+                    Connection connection =
+                            factory.createConnection();
+
+                    Session session =
+                            connection.createSession(
+                                    true,
+                                    Session.SESSION_TRANSACTED
+                            );
+
+                    MessageConsumer consumer =
+                            session.createConsumer(
+                                    session.createQueue(dlqName)
+                            );
+
+                    MessageProducer quarantine =
+                            session.createProducer(
+                                    session.createQueue(
+                                            quarantineQueue
+                                    )
+                            )
+            ) {
+
+                quarantine.setDeliveryMode(
+                        DeliveryMode.PERSISTENT
+                );
+
+                connection.setExceptionListener(e -> {
+
+                    ready = false;
+
+                    LOG.warn(
+                            "DLQ broker connection lost",
+                            e
+                    );
+                });
+
+                connection.start();
+
+                ready = true;
+
+                LOG.info(
+                        "Connected to terminal failure queue: {}",
+                        dlqName
+                );
+
+                while (running && ready) {
+
+                    Message message = consumer.receive(
+                            RECEIVE_TIMEOUT_MS
+                    );
+
+                    if (message != null) {
+
+                        handleMessage(
+                                message,
+                                session,
+                                quarantine
+                        );
+                    }
+                }
+
+            } catch (Exception e) {
+
+                if (running) {
+
+                    LOG.warn(
+                            "DLQ consumer disconnected. "
+                                    + "Reconnecting...",
+                            e
+                    );
+                }
+
+            } finally {
+
+                ready = false;
+            }
+
+            if (running) {
+
+                try {
+
+                    Thread.sleep(RECONNECT_DELAY_MS);
+
+                } catch (InterruptedException e) {
+
+                    Thread.currentThread().interrupt();
+                    break;
+                }
+            }
+        }
+
+        ready = false;
+    }
+
+    private void handleMessage(
+            Message message,
+            Session session,
+            MessageProducer quarantine
+    ) throws JMSException {
 
         try {
 
@@ -131,8 +236,12 @@ public final class DeadLetterQueueConsumer
 
             } else {
 
-                quarantine(message,
-                        "Unsupported original destination");
+                archive(
+                        message,
+                        "Unsupported original destination",
+                        session,
+                        quarantine
+                );
 
                 session.commit();
                 return;
@@ -140,8 +249,12 @@ public final class DeadLetterQueueConsumer
 
             if (!(message instanceof TextMessage text)) {
 
-                quarantine(message,
-                        "Unsupported message type");
+                archive(
+                        message,
+                        "Unsupported message type",
+                        session,
+                        quarantine
+                );
 
                 session.commit();
                 return;
@@ -158,8 +271,12 @@ public final class DeadLetterQueueConsumer
 
             } catch (JsonParseException e) {
 
-                quarantine(message,
-                        "Malformed JSON");
+                archive(
+                        message,
+                        "Malformed JSON",
+                        session,
+                        quarantine
+                );
 
                 session.commit();
                 return;
@@ -170,8 +287,12 @@ public final class DeadLetterQueueConsumer
                     || task.taskId() == null
                     || task.taskId().isBlank()) {
 
-                quarantine(message,
-                        "Invalid task payload");
+                archive(
+                        message,
+                        "Invalid task payload",
+                        session,
+                        quarantine
+                );
 
                 session.commit();
                 return;
@@ -198,18 +319,24 @@ public final class DeadLetterQueueConsumer
                     updated
             );
 
-            // Preserve terminal messages for auditing.
-            quarantine(message,
+            archive(
+                    message,
                     updated
                             ? "Terminal failure registered"
-                            : "Failure not applicable to current state");
+                            : "Failure not applicable to current state",
+                    session,
+                    quarantine
+            );
 
             session.commit();
 
         } catch (InterruptedException e) {
 
             Thread.currentThread().interrupt();
-            rollback();
+
+            session.rollback();
+
+            ready = false;
 
         } catch (Exception e) {
 
@@ -218,7 +345,7 @@ public final class DeadLetterQueueConsumer
                     e
             );
 
-            rollback();
+            session.rollback();
         }
     }
 
@@ -230,6 +357,7 @@ public final class DeadLetterQueueConsumer
                     activeMq.getOriginalDestination();
 
             if (destination != null) {
+
                 return destination.getPhysicalName();
             }
         }
@@ -237,9 +365,11 @@ public final class DeadLetterQueueConsumer
         return "";
     }
 
-    private void quarantine(
+    private void archive(
             Message original,
-            String reason
+            String reason,
+            Session session,
+            MessageProducer quarantine
     ) throws JMSException {
 
         String body =
@@ -268,45 +398,32 @@ public final class DeadLetterQueueConsumer
         quarantine.send(archived);
     }
 
-    private void rollback() {
+    public boolean isReady() {
 
-        try {
-
-            if (session != null) {
-                session.rollback();
-            }
-
-        } catch (JMSException e) {
-
-            LOG.error(
-                    "DLQ rollback failed",
-                    e
-            );
-        }
+        return running && ready;
     }
 
     @Override
     public synchronized void close() {
 
-        if (connection != null) {
+        running = false;
+        ready = false;
+
+        if (worker != null) {
+
+            worker.interrupt();
 
             try {
 
-                connection.close();
+                worker.join(5000);
 
-            } catch (JMSException e) {
+            } catch (InterruptedException e) {
 
-                LOG.warn(
-                        "DLQ connection close failed",
-                        e
-                );
+                Thread.currentThread().interrupt();
             }
-        }
 
-        consumer = null;
-        quarantine = null;
-        session = null;
-        connection = null;
+            worker = null;
+        }
     }
 
     private record FailedTask(

@@ -85,7 +85,7 @@
                             <transformers>
                                 <transformer implementation="org.apache.maven.plugins.shade.resource.ServicesResourceTransformer"/>
                                 <transformer implementation="org.apache.maven.plugins.shade.resource.ManifestResourceTransformer">
-                                    <mainClass>com.mindsweeper.control.ControlApp</mainClass>
+                                    <mainClass>com.mindsweeper.control.DistributedControlApp</mainClass>
                                 </transformer>
                             </transformers>
                         </configuration>

@@ -3,6 +3,7 @@ package com.mindsweeper.control.config;
 import java.net.URI;
 import java.net.InetAddress;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 
 public record ControlConfig(
@@ -14,34 +15,56 @@ public record ControlConfig(
 ) {
 
     public static ControlConfig fromEnvironment() {
+
         return from(System.getenv());
     }
 
-    public static ControlConfig from(Map<String, String> env) {
+    public static ControlConfig from(
+            Map<String, String> env
+    ) {
+
+        Objects.requireNonNull(env);
 
         String host;
 
         try {
-            host = InetAddress.getLocalHost().getHostName();
+
+            host = InetAddress
+                    .getLocalHost()
+                    .getHostName();
+
         } catch (Exception e) {
+
             host = "localhost";
         }
 
-        String node = env.getOrDefault("NODE_ID", host);
-
-        String port = env.getOrDefault(
-                "CONTROL_PORT", "7004"
+        String node = nonBlankOrDefault(
+                env.get("NODE_ID"),
+                host
         );
 
+        String port = nonBlankOrDefault(
+                env.get("CONTROL_PORT"),
+                "7004"
+        );
+
+        int portNumber = Integer.parseInt(port);
+
+        if (portNumber < 1 || portNumber > 65535) {
+
+            throw new IllegalArgumentException(
+                    "Invalid CONTROL_PORT"
+            );
+        }
+
         URI uri = URI.create(
-                env.getOrDefault(
-                        "CONSUL_URL",
-                        "http://localhost:8500"
-                )
+                resolveConsulAddress(env)
         );
 
         if (uri.getHost() == null
-                || !Set.of("http", "https").contains(uri.getScheme())
+                || uri.getScheme() == null
+                || !Set.of("http", "https")
+                        .contains(uri.getScheme())
                 || uri.getRawQuery() != null
                 || uri.getFragment() != null
                 || uri.getUserInfo() != null
@@ -49,12 +72,12 @@ public record ControlConfig(
                      || uri.getPath().equals("/"))) {
 
             throw new IllegalArgumentException(
-                    "CONSUL_URL must be an HTTP(S) origin"
+                    "Consul address must be an HTTP(S) origin"
             );
         }
 
-        String prefix = env.getOrDefault(
-                "CONTROL_STATE_PREFIX",
+        String prefix = nonBlankOrDefault(
+                env.get("CONTROL_STATE_PREFIX"),
                 "mindsweeper/control/books"
         );
 
@@ -66,15 +89,65 @@ public record ControlConfig(
             );
         }
 
+        String workerId = nonBlankOrDefault(
+                env.get("WORKER_ID"),
+                "control-" + node + "-" + port
+        );
+
         return new ControlConfig(
                 uri,
-                env.getOrDefault("CONSUL_HTTP_TOKEN", ""),
-                node,
                 env.getOrDefault(
-                        "WORKER_ID",
-                        "control-" + node + "-" + port
-                ),
+                        "CONSUL_HTTP_TOKEN",
+                        ""
+                ).strip(),
+                node,
+                workerId,
                 prefix
         );
+    }
+
+    private static String resolveConsulAddress(
+            Map<String, String> env
+    ) {
+
+        String address = env.get("CONSUL_URL");
+
+        if (address == null || address.isBlank()) {
+
+            address = env.get("CONSUL_HTTP_ADDR");
+        }
+
+        if (address == null || address.isBlank()) {
+
+            address = "http://localhost:8500";
+        }
+
+        address = address.strip();
+
+        if (!address.startsWith("http://")
+                && !address.startsWith("https://")) {
+
+            address = "http://" + address;
+        }
+
+        while (address.endsWith("/")) {
+
+            address = address.substring(
+                    0,
+                    address.length() - 1
+            );
+        }
+
+        return address;
+    }
+
+    private static String nonBlankOrDefault(
+            String value,
+            String defaultValue
+    ) {
+
+        return value == null || value.isBlank()
+                ? defaultValue
+                : value.strip();
     }
 }

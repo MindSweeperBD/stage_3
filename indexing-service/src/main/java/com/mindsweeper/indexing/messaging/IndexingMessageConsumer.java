@@ -12,6 +12,8 @@ import jakarta.jms.Session;
 import jakarta.jms.TextMessage;
 import org.apache.activemq.ActiveMQConnectionFactory;
 import org.apache.activemq.RedeliveryPolicy;
+import com.mindsweeper.indexing.IndexingReplicator;
+import java.io.IOException;
 
 public final class IndexingMessageConsumer implements AutoCloseable {
 
@@ -20,6 +22,7 @@ public final class IndexingMessageConsumer implements AutoCloseable {
     private final IndexingService indexingService;
     private final BookBundleReceiver bundleReceiver;
     private final Gson gson;
+    private final IndexingReplicator replicator;
 
     private volatile boolean running;
     private volatile Connection activeConnection;
@@ -31,10 +34,27 @@ public final class IndexingMessageConsumer implements AutoCloseable {
             IndexingService indexingService,
             BookBundleReceiver bundleReceiver
     ) {
+        this(
+                brokerUrl,
+                queueName,
+                indexingService,
+                bundleReceiver,
+                null
+        );
+    }
+
+    public IndexingMessageConsumer(
+            String brokerUrl,
+            String queueName,
+            IndexingService indexingService,
+            BookBundleReceiver bundleReceiver,
+            IndexingReplicator replicator
+    ) {
         this.brokerUrl = brokerUrl;
         this.queueName = queueName;
         this.indexingService = indexingService;
         this.bundleReceiver = bundleReceiver;
+        this.replicator = replicator;
         this.gson = new Gson();
     }
 
@@ -212,6 +232,7 @@ public final class IndexingMessageConsumer implements AutoCloseable {
                             + ", Task ID: "
                             + event.taskId()
             );
+            System.out.println("Bundle URL received: " + event.bundleUrl());
 
             boolean downloaded = bundleReceiver.receiveBook(
                     event.bookId(),
@@ -231,6 +252,28 @@ public final class IndexingMessageConsumer implements AutoCloseable {
             }
 
             indexingService.updateBook(event.bookId());
+
+            if (replicator != null) {
+                try {
+                    replicator.replicate(
+                            event.taskId(),
+                            event.bookId(),
+                            event.bundleUrl()
+                    );
+
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                    throw e;
+
+                } catch (IOException e) {
+                    throw new JMSException(
+                            "Could not replicate book "
+                                    + event.bookId()
+                                    + ": "
+                                    + e.getMessage()
+                    );
+                }
+            }
 
             session.commit();
 
@@ -254,6 +297,7 @@ public final class IndexingMessageConsumer implements AutoCloseable {
                             + ": "
                             + e.getMessage()
             );
+            e.printStackTrace(System.err);
 
             rollbackQuietly(session);
         }

@@ -2,163 +2,235 @@ package com.mindsweeper.indexing;
 
 import com.google.gson.Gson;
 import com.google.gson.GsonBuilder;
+import com.mindsweeper.indexing.messaging.IndexingMessageConsumer;
 import io.javalin.Javalin;
 import io.javalin.http.Context;
-import com.mindsweeper.indexing.messaging.IndexingMessageConsumer;
-
+import java.util.Set;
+import java.util.concurrent.Executors;
+import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.TimeUnit;
 import java.io.IOException;
-import java.nio.file.Path;
 import java.util.LinkedHashMap;
 import java.util.Map;
 
-public final class App {
-    private static final Gson JSON = new GsonBuilder().serializeNulls().setPrettyPrinting().create();
+public class App {
+
+    private static final Gson JSON = new GsonBuilder()
+            .serializeNulls()
+            .setPrettyPrinting()
+            .create();
 
     private final IndexingService indexingService;
+    private final BookBundleReceiver bundleReceiver;
 
     public App(IndexingService indexingService) {
+        this(indexingService, null);
+    }
+
+    public App(
+            IndexingService indexingService,
+            BookBundleReceiver bundleReceiver
+    ) {
         this.indexingService = indexingService;
+        this.bundleReceiver = bundleReceiver;
     }
 
     public Javalin createServer() {
-        Javalin app = Javalin.create(config ->
-                config.http.defaultContentType = "application/json"
+
+        Javalin app = Javalin.create();
+
+        app.get("/status", ctx ->
+                json(ctx, 200, Map.of(
+                        "service", "indexing",
+                        "status", "UP"
+                ))
         );
 
-        getServiceStatus(app);
-        indexOrUpdateBook(app);
-        indexDatalake(app);
-        getIndexStatus(app);
+        getHealth(app);
+        getReadiness(app);
 
-        throwBookNotReadyError(app);
-        throwInvalidBookIdError(app);
-        throwIndexingIoError(app);
-        throwInternalError(app);
+        app.post("/index/update/{book_id}", ctx -> {
+            int id = parseId(ctx.pathParam("book_id"));
+
+            Object result = indexingService.updateBook(id);
+
+            Map<String, Object> response = new LinkedHashMap<>();
+            response.put("book_id", id);
+            response.put("index", "updated");
+            response.put("result", result);
+
+            json(ctx, 200, response);
+        });
+
+        app.post("/index/rebuild", ctx -> {
+            Object result = indexingService.rebuild();
+
+            ctx.status(200)
+                    .contentType("application/json")
+                    .result(JSON.toJson(result));
+        });
+
+        app.get("/index/status", ctx -> {
+            var status = JSON.toJsonTree(indexingService.status())
+                    .getAsJsonObject();
+
+            status.add("books_indexed", status.get("booksIndexed"));
+
+            ctx.status(200)
+                    .contentType("application/json")
+                    .result(JSON.toJson(status));
+        });
+
+        registerReplicationEndpoint(app);
+
+        app.exception(IllegalArgumentException.class, (e, ctx) ->
+                json(ctx, 400, Map.of(
+                        "error", "bad_request",
+                        "message", e.getMessage() == null
+                                ? "Invalid request"
+                                : e.getMessage()
+                ))
+        );
+
+        app.exception(IOException.class, (e, ctx) ->
+                json(ctx, 500, Map.of(
+                        "error", "io_error",
+                        "message", e.getMessage() == null
+                                ? "I/O error"
+                                : e.getMessage()
+                ))
+        );
+
+        app.exception(Exception.class, (e, ctx) -> {
+            e.printStackTrace();
+
+            json(ctx, 500, Map.of(
+                    "error", "internal_error",
+                    "message", "An internal error occurred"
+            ));
+        });
 
         return app;
     }
 
-    private static void getServiceStatus(Javalin app) {
-        app.get("/status", ctx -> json(ctx, 200, Map.of(
+    private static void getHealth(Javalin app) {
+        app.get("/health", ctx -> json(ctx, 200, Map.of(
                 "service", "indexing",
-                "status", "running"
+                "status", "UP"
         )));
     }
 
-    private void indexOrUpdateBook(Javalin app) {
-        app.post("/index/update/{book_id}", ctx -> {
+    private void getReadiness(Javalin app) {
+        app.get("/ready", ctx -> {
+            boolean ready = indexingService.isReady();
+
+            json(ctx, ready ? 200 : 503, Map.of(
+                    "service", "indexing",
+                    "status", ready ? "READY" : "NOT_READY",
+                    "ready", ready
+            ));
+        });
+    }
+
+    private void registerReplicationEndpoint(Javalin app) {
+
+        if (bundleReceiver == null) {
+            return;
+        }
+
+        app.post("/replication/books/{book_id}", ctx -> {
+
             int id = parseId(ctx.pathParam("book_id"));
-            IndexingService.UpdateResult result = indexingService.updateBook(id);
+
+            IndexingReplicator.ReplicationRequest request =
+                    JSON.fromJson(
+                            ctx.body(),
+                            IndexingReplicator.ReplicationRequest.class
+                    );
+
+            if (request == null
+                    || request.bookId() != id
+                    || request.taskId() == null
+                    || request.taskId().isBlank()
+                    || request.bundleUrl() == null
+                    || request.bundleUrl().isBlank()) {
+
+                throw new IllegalArgumentException(
+                        "Invalid replication request"
+                );
+            }
+
+            try {
+                boolean downloaded = bundleReceiver.receiveBook(
+                        id,
+                        request.bundleUrl()
+                );
+
+                Object result = indexingService.updateBook(id);
+
+                Map<String, Object> response = new LinkedHashMap<>();
+                response.put("status", "replicated");
+                response.put("book_id", id);
+                response.put("task_id", request.taskId());
+                response.put("downloaded", downloaded);
+                response.put("index_result", result);
+
+                json(ctx, 200, response);
+
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+
+                throw new IOException(
+                        "Replication was interrupted",
+                        e
+                );
+            }
+        });
+        app.get("/replication/books", ctx -> {
+
+            var books = indexingService.currentMetadata()
+                    .keySet()
+                    .stream()
+                    .sorted()
+                    .toList();
 
             Map<String, Object> response = new LinkedHashMap<>();
-            response.put("book_id", result.bookId());
-            response.put("index", result.index());
-            response.put("version", result.version());
-            response.put("indexed_at", result.indexedAt());
-            response.put("unique_terms", result.uniqueTerms());
+            response.put("books", books);
+            response.put("count", books.size());
+
             json(ctx, 200, response);
         });
-    }
-
-    private void indexDatalake(Javalin app) {
-        app.post("/index/rebuild", ctx -> {
-            IndexingService.RebuildResult result = indexingService.rebuild();
-
-            Map<String, Object> response = new LinkedHashMap<>();
-            response.put("books_processed", result.booksProcessed());
-            response.put("skipped_incomplete", result.skippedIncomplete());
-            response.put("version", result.version());
-            response.put("elapsed_time_ms", result.elapsedTimeMs());
-            response.put("elapsed_time", result.elapsedTime());
-            json(ctx, 200, response);
-        });
-    }
-
-    private void getIndexStatus(Javalin app) {
-        app.get("/index/status", ctx -> {
-            IndexingService.IndexStatus status = indexingService.status();
-            Map<String, Object> response = new LinkedHashMap<>();
-            response.put("books_indexed", status.booksIndexed());
-            response.put("last_update", status.lastUpdate());
-            response.put("index_size_MB", status.indexSizeMB());
-            response.put("index_size_bytes", status.indexSizeBytes());
-            response.put("index_version", status.version());
-            response.put("unique_terms", status.uniqueTerms());
-            response.put("update_in_progress", status.updateInProgress());
-            json(ctx, 200, response);
-        });
-    }
-
-    private static void throwBookNotReadyError(Javalin app) {
-        app.exception(BookNotReadyException.class, (e, ctx) ->
-                json(ctx, 409, Map.of(
-                        "error", "book_not_ready",
-                        "message", safeMessage(e)
-                ))
-        );
-    }
-
-    private static void throwInvalidBookIdError(Javalin app) {
-        app.exception(IllegalArgumentException.class, (e, ctx) ->
-                json(ctx, 400, Map.of(
-                        "error", "invalid_book_id",
-                        "message", safeMessage(e)
-                ))
-        );
-    }
-
-    private static void throwIndexingIoError(Javalin app) {
-        app.exception(IOException.class, (e, ctx) ->
-                json(ctx, 500, Map.of(
-                        "error", "indexing_io_error",
-                        "message", safeMessage(e)
-                ))
-        );
-    }
-
-    private static void throwInternalError(Javalin app) {
-        app.exception(Exception.class, (e, ctx) -> {
-            e.printStackTrace();
-            json(ctx, 500, Map.of("error", "internal_error"));
-        });
-    }
-
-    private static void json(Context ctx, int status, Object value) {
-        ctx.status(status)
-                .contentType("application/json")
-                .result(JSON.toJson(value));
     }
 
     private static int parseId(String value) {
+
         try {
             int id = Integer.parseInt(value);
-            if (id > 0) {
-                return id;
+
+            if (id <= 0) {
+                throw new IllegalArgumentException(
+                        "Book ID must be positive"
+                );
             }
-        } catch (NumberFormatException ignored) {
+
+            return id;
+
+        } catch (NumberFormatException e) {
+            throw new IllegalArgumentException(
+                    "Invalid book ID: " + value
+            );
         }
-        throw new IllegalArgumentException("book_id must be a positive integer");
     }
 
-    private static String safeMessage(Exception e) {
-        return e.getMessage() == null ? e.getClass().getSimpleName() : e.getMessage();
+    private static void json(
+            Context ctx,
+            int status,
+            Map<String, Object> body
+    ) {
+        ctx.status(status)
+                .contentType("application/json")
+                .result(JSON.toJson(body));
     }
-
-    private static int positiveIntEnv(String name, int defaultValue) {
-        String value = System.getenv(name);
-        if (value == null || value.isBlank()) {
-            return defaultValue;
-        }
-        try {
-            int parsed = Integer.parseInt(value);
-            if (parsed > 0 && parsed <= 65535) {
-                return parsed;
-            }
-        } catch (NumberFormatException ignored) {
-        }
-        throw new IllegalArgumentException(name + " must be a port between 1 and 65535");
-    }
-
 
     public static void main(String[] args) throws IOException {
 
@@ -169,58 +241,86 @@ public final class App {
                 config.datamartPath()
         );
 
-        App indexingApp = new App(service);
-
-        Javalin server = indexingApp.createServer();
-
-        // Create the bundle receiver.
         BookBundleReceiver bundleReceiver = new BookBundleReceiver(
                 config.ingestionBaseUrl(),
                 config.datalakePath()
         );
 
-        // Create the ActiveMQ consumer only when enabled.
+        IndexingReplicator replicator = new IndexingReplicator(
+                config.indexingPeerUrls(),
+                config.ingestionBaseUrl()
+        );
+
+        ScheduledExecutorService synchronizationScheduler =
+                config.indexingPeerUrls().isEmpty()
+                        ? null
+                        : Executors.newSingleThreadScheduledExecutor();
+
+        App indexingApp = new App(
+                service,
+                bundleReceiver
+        );
+
+        Javalin server = indexingApp.createServer();
+
         final IndexingMessageConsumer messageConsumer =
                 config.activeMqEnabled()
                         ? new IndexingMessageConsumer(
                         config.activeMqUrl(),
                         config.indexingQueue(),
                         service,
-                        bundleReceiver
+                        bundleReceiver,
+                        replicator
                 )
                         : null;
 
-        System.out.println("Starting Indexing Service");
-        System.out.println("Node ID: " + config.nodeId());
-        System.out.println("Port: " + config.port());
-        System.out.println("Datalake: " + config.datalakePath());
-        System.out.println("Datamart: " + config.datamartPath());
-        System.out.println("Ingestion URL: " + config.ingestionBaseUrl());
-        System.out.println("ActiveMQ enabled: " + config.activeMqEnabled());
-
-        // Start the HTTP service first.
         server.start(config.port());
 
-        System.out.println("Indexing HTTP service started.");
-
-        // Start the ActiveMQ consumer in the background.
+        // Start ActiveMQ consumer
         if (messageConsumer != null) {
             messageConsumer.start();
         }
 
-        // Close resources when the application shuts down.
-        Runtime.getRuntime().addShutdownHook(new Thread(() -> {
+        // Start automatic synchronization
+        if (synchronizationScheduler != null) {
 
-            System.out.println("Stopping Indexing Service...");
+            synchronizationScheduler.scheduleWithFixedDelay(() -> {
 
-            if (messageConsumer != null) {
-                messageConsumer.close();
-            }
+                try {
+                    Set<Integer> localBookIds = Set.copyOf(
+                            service.currentMetadata().keySet()
+                    );
 
-            server.stop();
+                    replicator.synchronize(localBookIds);
 
-            System.out.println("Indexing Service stopped.");
-        }));
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+
+                } catch (IOException e) {
+                    System.err.println(
+                            "Automatic synchronization failed: "
+                                    + e.getMessage()
+                    );
+                }
+
+            }, 5, 30, TimeUnit.SECONDS);
+        }
+
+        // Graceful shutdown
+        Runtime.getRuntime().addShutdownHook(
+                new Thread(() -> {
+
+                    if (messageConsumer != null) {
+                        messageConsumer.close();
+                    }
+
+                    if (synchronizationScheduler != null) {
+                        synchronizationScheduler.shutdownNow();
+                    }
+
+                    server.stop();
+                })
+        );
     }
 
 }

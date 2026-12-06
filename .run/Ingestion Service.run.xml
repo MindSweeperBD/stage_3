@@ -2,6 +2,12 @@
   <configuration default="false" name="Ingestion Service" type="Application" factoryName="Application">
     <envs>
       <env name="DATALAKE_PATH" value="book_datalake" />
+      <env name="ACTIVEMQ_URL" value="tcp://localhost:61616" />
+      <env name="ACTIVEMQ_ENABLED" value="true" />
+      <env name="ACTIVEMQ_INGESTION_QUEUE" value="ingestion.tasks" />
+      <env name="ACTIVEMQ_INDEXING_QUEUE" value="indexing.tasks" />
+      <env name="ACTIVEMQ_EVENTS_QUEUE" value="pipeline.events" />
+      <env name="INGESTION_PUBLIC_URL" value="http://localhost:7001" />
     </envs>
     <option name="MAIN_CLASS_NAME" value="com.mindsweeper.ingestion.App" />
     <module name="ingestion-service" />

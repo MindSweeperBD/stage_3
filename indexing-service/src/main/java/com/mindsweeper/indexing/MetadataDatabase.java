@@ -103,15 +103,23 @@ public final class MetadataDatabase {
         return result;
     }
 
-    private static void insertBookMetadata(ResultSet rows, Map<Integer, BookMetadata> result) throws SQLException {
+    private static void insertBookMetadata(
+            ResultSet rows,
+            Map<Integer, BookMetadata> result
+    ) throws SQLException {
+
+        int yearValue = rows.getInt("year");
+        Integer year = rows.wasNull() ? null : yearValue;
+
         BookMetadata metadata = new BookMetadata(
                 rows.getInt("book_id"),
                 rows.getString("title"),
                 rows.getString("author"),
                 rows.getString("language"),
-                rows.getInt("year"),
+                year,
                 rows.getString("body_path")
         );
+
         result.put(metadata.bookId(), metadata);
     }
 }

@@ -163,6 +163,11 @@ public final class IndexingService {
         );
     }
 
+    public boolean isReady() {
+        return !"recovery-required".equals(current.get().version())
+                && !repository.publicationPending();
+    }
+
     public Map<Integer, BookMetadata> currentMetadata() {
         return current.get().books();
     }
@@ -219,18 +224,25 @@ public final class IndexingService {
         return HexFormat.of().formatHex(hash);
     }
 
-    private static StringBuilder getCanonical(Map<Integer, BookMetadata> books, Map<String, Set<Integer>> index) {
+    private static StringBuilder getCanonical(
+            Map<Integer, BookMetadata> books,
+            Map<String, Set<Integer>> index
+    ) {
         StringBuilder canonical = new StringBuilder();
-        books.forEach((id, metadata) -> canonical.append(id).append('|')
+
+        books.forEach((id, metadata) -> canonical
+                .append(id).append('|')
                 .append(metadata.title()).append('|')
                 .append(metadata.author()).append('|')
                 .append(metadata.language()).append('|')
-                .append(metadata.bodyPath()).append('\n'));
+                .append(metadata.year()).append('\n'));
+
         index.forEach((term, ids) -> {
             canonical.append(term).append(':');
             ids.forEach(id -> canonical.append(id).append(','));
             canonical.append('\n');
         });
+
         return canonical;
     }
 

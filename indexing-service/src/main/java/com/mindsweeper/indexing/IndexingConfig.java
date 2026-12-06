@@ -1,7 +1,8 @@
-
 package com.mindsweeper.indexing;
 
 import java.nio.file.Path;
+import java.util.Arrays;
+import java.util.List;
 
 public final class IndexingConfig {
 
@@ -15,6 +16,8 @@ public final class IndexingConfig {
     private final boolean activeMqEnabled;
 
     private final String ingestionBaseUrl;
+
+    private final List<String> indexingPeerUrls;
 
     public IndexingConfig() {
         this.nodeId = environmentValue("NODE_ID", "indexer-local");
@@ -47,6 +50,8 @@ public final class IndexingConfig {
                 "INGESTION_BASE_URL",
                 "http://localhost:7001"
         );
+
+        this.indexingPeerUrls = environmentList("INDEXING_PEER_URLS");
     }
 
     private static String environmentValue(
@@ -59,7 +64,22 @@ public final class IndexingConfig {
             return defaultValue;
         }
 
-        return value;
+        return value.strip();
+    }
+
+    private static List<String> environmentList(String name) {
+        String value = System.getenv(name);
+
+        if (value == null || value.isBlank()) {
+            return List.of();
+        }
+
+        return Arrays.stream(value.split(","))
+                .map(String::strip)
+                .filter(peer -> !peer.isBlank())
+                .map(peer -> peer.replaceAll("/+$", ""))
+                .distinct()
+                .toList();
     }
 
     private static int positiveIntEnvironment(
@@ -116,5 +136,9 @@ public final class IndexingConfig {
 
     public String ingestionBaseUrl() {
         return ingestionBaseUrl;
+    }
+
+    public List<String> indexingPeerUrls() {
+        return indexingPeerUrls;
     }
 }

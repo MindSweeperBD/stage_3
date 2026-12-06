@@ -118,27 +118,53 @@ public final class BookBundleReceiver {
         URI suppliedUri;
 
         try {
-            suppliedUri = URI.create(bundleUrl);
+            suppliedUri = URI.create(bundleUrl.trim());
         } catch (IllegalArgumentException e) {
             throw new IOException("Invalid bundle URL", e);
         }
 
-        URI resolvedUri = ingestionBaseUri.resolve(suppliedUri);
+        URI resolvedUri;
 
-        if (!sameOrigin(ingestionBaseUri, resolvedUri)) {
+        if (suppliedUri.isAbsolute()) {
+            // Ingestion has provided the complete URL.
+            resolvedUri = suppliedUri;
+        } else {
+            // Relative URLs require a configured Ingestion base URL.
+            if (suppliedUri.getRawAuthority() != null
+                    || ingestionBaseUri == null) {
+                throw new IOException(
+                        "A valid Ingestion base URL is required "
+                                + "for relative bundle URLs"
+                );
+            }
+
+            resolvedUri = ingestionBaseUri.resolve(suppliedUri);
+        }
+
+        String scheme = resolvedUri.getScheme();
+
+        if (scheme == null
+                || (!scheme.equalsIgnoreCase("http")
+                && !scheme.equalsIgnoreCase("https"))) {
             throw new IOException(
-                    "Bundle URL does not belong to the configured "
-                            + "Ingestion service"
+                    "Bundle URL must use HTTP or HTTPS"
             );
+        }
+
+        if (resolvedUri.getHost() == null
+                || resolvedUri.getRawUserInfo() != null
+                || resolvedUri.getRawQuery() != null
+                || resolvedUri.getRawFragment() != null) {
+            throw new IOException("Invalid bundle URL");
         }
 
         String expectedPath =
                 "/ingest/books/" + bookId + "/bundle";
 
-        if (!expectedPath.equals(resolvedUri.getPath())) {
+        if (!expectedPath.equals(resolvedUri.getRawPath())) {
             throw new IOException(
                     "Unexpected bundle URL path: "
-                            + resolvedUri.getPath()
+                            + resolvedUri.getRawPath()
             );
         }
 
@@ -146,10 +172,9 @@ public final class BookBundleReceiver {
     }
 
     private URI normalizeBaseUri(String baseUrl) {
+
         if (baseUrl == null || baseUrl.isBlank()) {
-            throw new IllegalArgumentException(
-                    "Ingestion base URL cannot be empty"
-            );
+            return null;
         }
 
         URI uri = URI.create(baseUrl.trim());
@@ -162,6 +187,7 @@ public final class BookBundleReceiver {
         }
 
         if (uri.getHost() == null
+                || uri.getRawUserInfo() != null
                 || uri.getRawQuery() != null
                 || uri.getRawFragment() != null) {
             throw new IllegalArgumentException(
@@ -176,12 +202,6 @@ public final class BookBundleReceiver {
         }
 
         return URI.create(normalized);
-    }
-
-    private boolean sameOrigin(URI first, URI second) {
-        return first.getScheme().equalsIgnoreCase(second.getScheme())
-                && first.getHost().equalsIgnoreCase(second.getHost())
-                && first.getPort() == second.getPort();
     }
 
     private void validateBundle(

@@ -2,16 +2,21 @@ package com.mindsweeper.indexing;
 
 import com.google.gson.Gson;
 import com.google.gson.GsonBuilder;
+
 import com.mindsweeper.indexing.messaging.IndexingMessageConsumer;
+
 import io.javalin.Javalin;
 import io.javalin.http.Context;
+
+import java.io.IOException;
+
+import java.util.LinkedHashMap;
+import java.util.Map;
 import java.util.Set;
+
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
-import java.io.IOException;
-import java.util.LinkedHashMap;
-import java.util.Map;
 
 public class App {
 
@@ -22,17 +27,30 @@ public class App {
 
     private final IndexingService indexingService;
     private final BookBundleReceiver bundleReceiver;
+    private final IndexingMessageConsumer messageConsumer;
 
     public App(IndexingService indexingService) {
-        this(indexingService, null);
+
+        this(indexingService, null, null);
     }
 
     public App(
             IndexingService indexingService,
             BookBundleReceiver bundleReceiver
     ) {
+
+        this(indexingService, bundleReceiver, null);
+    }
+
+    public App(
+            IndexingService indexingService,
+            BookBundleReceiver bundleReceiver,
+            IndexingMessageConsumer messageConsumer
+    ) {
+
         this.indexingService = indexingService;
         this.bundleReceiver = bundleReceiver;
+        this.messageConsumer = messageConsumer;
     }
 
     public Javalin createServer() {
@@ -50,11 +68,17 @@ public class App {
         getReadiness(app);
 
         app.post("/index/update/{book_id}", ctx -> {
-            int id = parseId(ctx.pathParam("book_id"));
 
-            Object result = indexingService.updateBook(id);
+            int id = parseId(
+                    ctx.pathParam("book_id")
+            );
 
-            Map<String, Object> response = new LinkedHashMap<>();
+            Object result =
+                    indexingService.updateBook(id);
+
+            Map<String, Object> response =
+                    new LinkedHashMap<>();
+
             response.put("book_id", id);
             response.put("index", "updated");
             response.put("result", result);
@@ -63,6 +87,7 @@ public class App {
         });
 
         app.post("/index/rebuild", ctx -> {
+
             Object result = indexingService.rebuild();
 
             ctx.status(200)
@@ -71,10 +96,15 @@ public class App {
         });
 
         app.get("/index/status", ctx -> {
-            var status = JSON.toJsonTree(indexingService.status())
-                    .getAsJsonObject();
 
-            status.add("books_indexed", status.get("booksIndexed"));
+            var status = JSON.toJsonTree(
+                    indexingService.status()
+            ).getAsJsonObject();
+
+            status.add(
+                    "books_indexed",
+                    status.get("booksIndexed")
+            );
 
             ctx.status(200)
                     .contentType("application/json")
@@ -83,8 +113,9 @@ public class App {
 
         registerReplicationEndpoint(app);
 
-        app.exception(IllegalArgumentException.class, (e, ctx) ->
-                json(ctx, 400, Map.of(
+        app.exception(
+                IllegalArgumentException.class,
+                (e, ctx) -> json(ctx, 400, Map.of(
                         "error", "bad_request",
                         "message", e.getMessage() == null
                                 ? "Invalid request"
@@ -92,8 +123,9 @@ public class App {
                 ))
         );
 
-        app.exception(IOException.class, (e, ctx) ->
-                json(ctx, 500, Map.of(
+        app.exception(
+                IOException.class,
+                (e, ctx) -> json(ctx, 500, Map.of(
                         "error", "io_error",
                         "message", e.getMessage() == null
                                 ? "I/O error"
@@ -102,6 +134,7 @@ public class App {
         );
 
         app.exception(Exception.class, (e, ctx) -> {
+
             e.printStackTrace();
 
             json(ctx, 500, Map.of(
@@ -114,38 +147,61 @@ public class App {
     }
 
     private static void getHealth(Javalin app) {
-        app.get("/health", ctx -> json(ctx, 200, Map.of(
-                "service", "indexing",
-                "status", "UP"
-        )));
+
+        app.get("/health", ctx ->
+                json(ctx, 200, Map.of(
+                        "service", "indexing",
+                        "status", "UP"
+                ))
+        );
     }
 
     private void getReadiness(Javalin app) {
+
         app.get("/ready", ctx -> {
-            boolean ready = indexingService.isReady();
+
+            boolean storageReady =
+                    indexingService.isReady();
+
+            boolean brokerReady =
+                    messageConsumer == null
+                            || messageConsumer.isReady();
+
+            boolean ready =
+                    storageReady && brokerReady;
 
             json(ctx, ready ? 200 : 503, Map.of(
                     "service", "indexing",
-                    "status", ready ? "READY" : "NOT_READY",
-                    "ready", ready
+                    "status", ready
+                            ? "READY"
+                            : "NOT_READY",
+                    "ready", ready,
+                    "storage_ready", storageReady,
+                    "broker_ready", brokerReady
             ));
         });
     }
 
-    private void registerReplicationEndpoint(Javalin app) {
+    private void registerReplicationEndpoint(
+            Javalin app
+    ) {
 
         if (bundleReceiver == null) {
+
             return;
         }
 
         app.post("/replication/books/{book_id}", ctx -> {
 
-            int id = parseId(ctx.pathParam("book_id"));
+            int id = parseId(
+                    ctx.pathParam("book_id")
+            );
 
             IndexingReplicator.ReplicationRequest request =
                     JSON.fromJson(
                             ctx.body(),
-                            IndexingReplicator.ReplicationRequest.class
+                            IndexingReplicator
+                                    .ReplicationRequest.class
                     );
 
             if (request == null
@@ -161,14 +217,19 @@ public class App {
             }
 
             try {
-                boolean downloaded = bundleReceiver.receiveBook(
-                        id,
-                        request.bundleUrl()
-                );
 
-                Object result = indexingService.updateBook(id);
+                boolean downloaded =
+                        bundleReceiver.receiveBook(
+                                id,
+                                request.bundleUrl()
+                        );
 
-                Map<String, Object> response = new LinkedHashMap<>();
+                Object result =
+                        indexingService.updateBook(id);
+
+                Map<String, Object> response =
+                        new LinkedHashMap<>();
+
                 response.put("status", "replicated");
                 response.put("book_id", id);
                 response.put("task_id", request.taskId());
@@ -178,6 +239,7 @@ public class App {
                 json(ctx, 200, response);
 
             } catch (InterruptedException e) {
+
                 Thread.currentThread().interrupt();
 
                 throw new IOException(
@@ -186,15 +248,19 @@ public class App {
                 );
             }
         });
+
         app.get("/replication/books", ctx -> {
 
-            var books = indexingService.currentMetadata()
+            var books = indexingService
+                    .currentMetadata()
                     .keySet()
                     .stream()
                     .sorted()
                     .toList();
 
-            Map<String, Object> response = new LinkedHashMap<>();
+            Map<String, Object> response =
+                    new LinkedHashMap<>();
+
             response.put("books", books);
             response.put("count", books.size());
 
@@ -205,9 +271,11 @@ public class App {
     private static int parseId(String value) {
 
         try {
+
             int id = Integer.parseInt(value);
 
             if (id <= 0) {
+
                 throw new IllegalArgumentException(
                         "Book ID must be positive"
                 );
@@ -216,6 +284,7 @@ public class App {
             return id;
 
         } catch (NumberFormatException e) {
+
             throw new IllegalArgumentException(
                     "Invalid book ID: " + value
             );
@@ -227,12 +296,14 @@ public class App {
             int status,
             Map<String, Object> body
     ) {
+
         ctx.status(status)
                 .contentType("application/json")
                 .result(JSON.toJson(body));
     }
 
-    public static void main(String[] args) throws IOException {
+    public static void main(String[] args)
+            throws IOException {
 
         IndexingConfig config = new IndexingConfig();
 
@@ -241,27 +312,23 @@ public class App {
                 config.datamartPath()
         );
 
-        BookBundleReceiver bundleReceiver = new BookBundleReceiver(
-                config.ingestionBaseUrl(),
-                config.datalakePath()
+        BookBundleReceiver bundleReceiver =
+                new BookBundleReceiver(
+                        config.ingestionBaseUrl(),
+                        config.datalakePath()
+                );
+
+        ConsulRegistrar consul = new ConsulRegistrar(
+                config.nodeId(),
+                config.port()
         );
 
-        IndexingReplicator replicator = new IndexingReplicator(
-                config.indexingPeerUrls(),
-                config.ingestionBaseUrl()
-        );
-
-        ScheduledExecutorService synchronizationScheduler =
-                config.indexingPeerUrls().isEmpty()
-                        ? null
-                        : Executors.newSingleThreadScheduledExecutor();
-
-        App indexingApp = new App(
-                service,
-                bundleReceiver
-        );
-
-        Javalin server = indexingApp.createServer();
+        IndexingReplicator replicator =
+                new IndexingReplicator(
+                        config.indexingPeerUrls(),
+                        config.ingestionBaseUrl(),
+                        consul
+                );
 
         final IndexingMessageConsumer messageConsumer =
                 config.activeMqEnabled()
@@ -274,19 +341,58 @@ public class App {
                 )
                         : null;
 
+        App indexingApp = new App(
+                service,
+                bundleReceiver,
+                messageConsumer
+        );
+
+        Javalin server = indexingApp.createServer();
+
+        ScheduledExecutorService scheduler =
+                Executors.newScheduledThreadPool(2);
+
         server.start(config.port());
 
-        // Start ActiveMQ consumer
         if (messageConsumer != null) {
+
             messageConsumer.start();
         }
 
-        // Start automatic synchronization
-        if (synchronizationScheduler != null) {
+        // Register and periodically renew Consul registration.
 
-            synchronizationScheduler.scheduleWithFixedDelay(() -> {
+        if (consul.isEnabled()) {
+
+            scheduler.scheduleWithFixedDelay(() -> {
 
                 try {
+
+                    consul.register();
+
+                } catch (InterruptedException e) {
+
+                    Thread.currentThread().interrupt();
+
+                } catch (IOException e) {
+
+                    System.err.println(
+                            "Consul registration failed: "
+                                    + e.getMessage()
+                    );
+                }
+
+            }, 0, 30, TimeUnit.SECONDS);
+        }
+
+        // Synchronize missing books between available peers.
+
+        if (consul.isEnabled()
+                || !config.indexingPeerUrls().isEmpty()) {
+
+            scheduler.scheduleWithFixedDelay(() -> {
+
+                try {
+
                     Set<Integer> localBookIds = Set.copyOf(
                             service.currentMetadata().keySet()
                     );
@@ -294,11 +400,20 @@ public class App {
                     replicator.synchronize(localBookIds);
 
                 } catch (InterruptedException e) {
+
                     Thread.currentThread().interrupt();
 
                 } catch (IOException e) {
+
                     System.err.println(
                             "Automatic synchronization failed: "
+                                    + e.getMessage()
+                    );
+
+                } catch (RuntimeException e) {
+
+                    System.err.println(
+                            "Unexpected synchronization error: "
                                     + e.getMessage()
                     );
                 }
@@ -306,21 +421,34 @@ public class App {
             }, 5, 30, TimeUnit.SECONDS);
         }
 
-        // Graceful shutdown
+        // Graceful shutdown.
+
         Runtime.getRuntime().addShutdownHook(
                 new Thread(() -> {
 
-                    if (messageConsumer != null) {
-                        messageConsumer.close();
+                    scheduler.shutdownNow();
+
+                    try {
+
+                        scheduler.awaitTermination(
+                                10,
+                                TimeUnit.SECONDS
+                        );
+
+                    } catch (InterruptedException e) {
+
+                        Thread.currentThread().interrupt();
                     }
 
-                    if (synchronizationScheduler != null) {
-                        synchronizationScheduler.shutdownNow();
+                    consul.close();
+
+                    if (messageConsumer != null) {
+
+                        messageConsumer.close();
                     }
 
                     server.stop();
                 })
         );
     }
-
 }

@@ -16,27 +16,53 @@ public final class IndexingReplicator {
 
     private final List<String> peerUrls;
     private final String ingestionBaseUrl;
+    private final ConsulRegistrar consul;
     private final HttpClient httpClient;
     private final Gson gson;
 
     public IndexingReplicator(List<String> peerUrls) {
-        this(peerUrls, null);
+
+        this(peerUrls, null, null);
     }
 
     public IndexingReplicator(
             List<String> peerUrls,
             String ingestionBaseUrl
     ) {
+
+        this(peerUrls, ingestionBaseUrl, null);
+    }
+
+    public IndexingReplicator(
+            List<String> peerUrls,
+            String ingestionBaseUrl,
+            ConsulRegistrar consul
+    ) {
+
         this.peerUrls = List.copyOf(peerUrls);
+
         this.ingestionBaseUrl = ingestionBaseUrl == null
                 ? null
                 : ingestionBaseUrl.replaceAll("/+$", "");
+
+        this.consul = consul;
 
         this.httpClient = HttpClient.newBuilder()
                 .connectTimeout(Duration.ofSeconds(5))
                 .build();
 
         this.gson = new Gson();
+    }
+
+    private List<String> availablePeers()
+            throws IOException, InterruptedException {
+
+        if (consul != null && consul.isEnabled()) {
+
+            return consul.discoverPeers();
+        }
+
+        return peerUrls;
     }
 
     public void replicate(
@@ -46,12 +72,52 @@ public final class IndexingReplicator {
     ) throws IOException, InterruptedException {
 
         ReplicationRequest request =
-                new ReplicationRequest(taskId, bookId, bundleUrl);
+                new ReplicationRequest(
+                        taskId,
+                        bookId,
+                        bundleUrl
+                );
 
         String body = gson.toJson(request);
 
-        for (String peerUrl : peerUrls) {
-            replicateToPeer(peerUrl, bookId, body);
+        List<String> peers = availablePeers();
+
+        IOException failure = null;
+
+        for (String peerUrl : peers) {
+
+            try {
+
+                replicateToPeer(
+                        peerUrl,
+                        bookId,
+                        body
+                );
+
+            } catch (IOException e) {
+
+                System.err.println(
+                        "Replication failed for peer "
+                                + peerUrl
+                                + ": "
+                                + e.getMessage()
+                );
+
+                if (failure == null) {
+
+                    failure = new IOException(
+                            "Replication incomplete for book "
+                                    + bookId
+                    );
+                }
+
+                failure.addSuppressed(e);
+            }
+        }
+
+        if (failure != null) {
+
+            throw failure;
         }
     }
 
@@ -59,84 +125,142 @@ public final class IndexingReplicator {
             Set<Integer> localBookIds
     ) throws IOException, InterruptedException {
 
-        if (peerUrls.isEmpty()) {
-            return;
+        List<String> peers = availablePeers();
+
+        IOException failure = null;
+
+        for (String peerUrl : peers) {
+
+            try {
+
+                synchronizePeer(
+                        peerUrl,
+                        localBookIds
+                );
+
+            } catch (IOException e) {
+
+                System.err.println(
+                        "Synchronization failed for peer "
+                                + peerUrl
+                                + ": "
+                                + e.getMessage()
+                );
+
+                if (failure == null) {
+
+                    failure = new IOException(
+                            "Synchronization incomplete"
+                    );
+                }
+
+                failure.addSuppressed(e);
+            }
         }
 
-        for (String peerUrl : peerUrls) {
+        if (failure != null) {
 
-            String endpoint = peerUrl + "/replication/books";
+            throw failure;
+        }
+    }
 
-            HttpRequest request = HttpRequest.newBuilder()
-                    .uri(URI.create(endpoint))
-                    .timeout(Duration.ofSeconds(10))
-                    .GET()
-                    .build();
+    private void synchronizePeer(
+            String peerUrl,
+            Set<Integer> localBookIds
+    ) throws IOException, InterruptedException {
 
-            HttpResponse<String> response = httpClient.send(
-                    request,
-                    HttpResponse.BodyHandlers.ofString()
+        String endpoint =
+                peerUrl + "/replication/books";
+
+        HttpRequest request = HttpRequest.newBuilder()
+                .uri(URI.create(endpoint))
+                .timeout(Duration.ofSeconds(10))
+                .GET()
+                .build();
+
+        HttpResponse<String> response = httpClient.send(
+                request,
+                HttpResponse.BodyHandlers.ofString()
+        );
+
+        if (response.statusCode() < 200
+                || response.statusCode() >= 300) {
+
+            throw new IOException(
+                    "Could not obtain books from peer "
+                            + peerUrl
+                            + ". HTTP status: "
+                            + response.statusCode()
+            );
+        }
+
+        PeerBooksResponse peerResponse;
+
+        try {
+
+            peerResponse = gson.fromJson(
+                    response.body(),
+                    PeerBooksResponse.class
             );
 
-            if (response.statusCode() < 200
-                    || response.statusCode() >= 300) {
+        } catch (RuntimeException e) {
+
+            throw new IOException(
+                    "Invalid response from peer " + peerUrl,
+                    e
+            );
+        }
+
+        if (peerResponse == null
+                || peerResponse.books() == null) {
+
+            throw new IOException(
+                    "Invalid book list received from "
+                            + peerUrl
+            );
+        }
+
+        Set<Integer> remoteBooks =
+                Set.copyOf(peerResponse.books());
+
+        for (Integer bookId : localBookIds) {
+
+            if (bookId == null || bookId <= 0) {
+
+                continue;
+            }
+
+            if (remoteBooks.contains(bookId)) {
+
+                continue;
+            }
+
+            if (ingestionBaseUrl == null
+                    || ingestionBaseUrl.isBlank()) {
 
                 throw new IOException(
-                        "Could not obtain books from peer "
-                                + peerUrl
-                                + ". HTTP status: "
-                                + response.statusCode()
+                        "INGESTION_BASE_URL is required "
+                                + "for synchronization"
                 );
             }
 
-            PeerBooksResponse peerResponse =
-                    gson.fromJson(
-                            response.body(),
-                            PeerBooksResponse.class
-                    );
+            String bundleUrl = ingestionBaseUrl
+                    + "/ingest/books/"
+                    + bookId
+                    + "/bundle";
 
-            if (peerResponse == null || peerResponse.books() == null) {
-                throw new IOException(
-                        "Invalid book list received from " + peerUrl
-                );
-            }
-
-            for (Integer bookId : localBookIds) {
-
-                if (bookId == null || bookId <= 0) {
-                    continue;
-                }
-
-                if (!peerResponse.books().contains(bookId)) {
-
-                    if (ingestionBaseUrl == null
-                            || ingestionBaseUrl.isBlank()) {
-
-                        throw new IOException(
-                                "INGESTION_BASE_URL is required "
-                                        + "for synchronization"
-                        );
-                    }
-
-                    String bundleUrl = ingestionBaseUrl
-                            + "/ingest/books/"
-                            + bookId
-                            + "/bundle";
-
-                    ReplicationRequest replicationRequest =
-                            new ReplicationRequest(
-                                    "sync-" + UUID.randomUUID(),
-                                    bookId,
-                                    bundleUrl
-                            );
-
-                    replicateToPeer(
-                            peerUrl,
+            ReplicationRequest replicationRequest =
+                    new ReplicationRequest(
+                            "sync-" + UUID.randomUUID(),
                             bookId,
-                            gson.toJson(replicationRequest)
+                            bundleUrl
                     );
-                }
-            }
+
+            replicateToPeer(
+                    peerUrl,
+                    bookId,
+                    gson.toJson(replicationRequest)
+            );
         }
     }
 
@@ -176,7 +300,8 @@ public final class IndexingReplicator {
         }
 
         System.out.println(
-                "Book " + bookId
+                "Book "
+                        + bookId
                         + " replicated successfully to "
                         + peerUrl
         );

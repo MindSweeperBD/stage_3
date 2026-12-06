@@ -2,30 +2,46 @@ package com.mindsweeper.indexing.messaging;
 
 import com.google.gson.Gson;
 import com.google.gson.JsonParseException;
+
 import com.mindsweeper.indexing.BookBundleReceiver;
 import com.mindsweeper.indexing.IndexingService;
+import com.mindsweeper.indexing.IndexingReplicator;
+
 import jakarta.jms.Connection;
+import jakarta.jms.DeliveryMode;
 import jakarta.jms.JMSException;
 import jakarta.jms.Message;
 import jakarta.jms.MessageConsumer;
+import jakarta.jms.MessageProducer;
 import jakarta.jms.Session;
 import jakarta.jms.TextMessage;
+
 import org.apache.activemq.ActiveMQConnectionFactory;
 import org.apache.activemq.RedeliveryPolicy;
-import com.mindsweeper.indexing.IndexingReplicator;
-import java.io.IOException;
 
-public final class IndexingMessageConsumer implements AutoCloseable {
+import java.io.IOException;
+import java.net.InetAddress;
+
+public final class IndexingMessageConsumer
+        implements AutoCloseable {
 
     private final String brokerUrl;
     private final String queueName;
+    private final String eventsQueueName;
+
     private final IndexingService indexingService;
     private final BookBundleReceiver bundleReceiver;
-    private final Gson gson;
     private final IndexingReplicator replicator;
 
+    private final String nodeId;
+    private final String workerId;
+
+    private final Gson gson = new Gson();
+
     private volatile boolean running;
+    private volatile boolean connected;
     private volatile Connection activeConnection;
+
     private Thread consumerThread;
 
     public IndexingMessageConsumer(
@@ -34,6 +50,7 @@ public final class IndexingMessageConsumer implements AutoCloseable {
             IndexingService indexingService,
             BookBundleReceiver bundleReceiver
     ) {
+
         this(
                 brokerUrl,
                 queueName,
@@ -50,17 +67,47 @@ public final class IndexingMessageConsumer implements AutoCloseable {
             BookBundleReceiver bundleReceiver,
             IndexingReplicator replicator
     ) {
+
         this.brokerUrl = brokerUrl;
         this.queueName = queueName;
         this.indexingService = indexingService;
         this.bundleReceiver = bundleReceiver;
         this.replicator = replicator;
-        this.gson = new Gson();
+
+        this.eventsQueueName = env(
+                "ACTIVEMQ_EVENTS_QUEUE",
+                "pipeline.events"
+        );
+
+        this.nodeId = env(
+                "NODE_ID",
+                resolveHostname()
+        );
+
+        this.workerId = env(
+                "WORKER_ID",
+                "indexing-" + nodeId + "-"
+                        + ProcessHandle.current().pid()
+        );
+
+        if (queueName.equals(eventsQueueName)) {
+
+            throw new IllegalArgumentException(
+                    "Indexing and events queues must differ"
+            );
+        }
+    }
+
+    public boolean isReady() {
+
+        return running && connected;
     }
 
     public synchronized void start() {
 
-        if (running) {
+        if (consumerThread != null
+                && consumerThread.isAlive()) {
+
             return;
         }
 
@@ -75,73 +122,88 @@ public final class IndexingMessageConsumer implements AutoCloseable {
         consumerThread.start();
 
         System.out.println(
-                "Indexing message consumer started. Queue: "
+                "Indexing consumer started: "
                         + queueName
         );
     }
 
     private void consumeLoop() {
 
-        while (running) {
+        try {
 
-            try {
-                consumeFromBroker();
+            while (running) {
 
-            } catch (JMSException e) {
+                try {
+
+                    consumeFromBroker();
+
+                } catch (JMSException e) {
+
+                    if (running) {
+
+                        System.err.println(
+                                "ActiveMQ connection failed: "
+                                        + e.getMessage()
+                        );
+                    }
+
+                } finally {
+
+                    connected = false;
+                    activeConnection = null;
+                }
 
                 if (running) {
-                    System.err.println(
-                            "ActiveMQ connection failed: "
-                                    + e.getMessage()
-                    );
 
-                    System.err.println(
-                            "Retrying connection in 2 seconds..."
-                    );
-                }
+                    try {
 
-            } finally {
-                activeConnection = null;
-            }
+                        Thread.sleep(2000);
 
-            if (running) {
-                try {
-                    Thread.sleep(2000);
+                    } catch (InterruptedException e) {
 
-                } catch (InterruptedException e) {
-                    Thread.currentThread().interrupt();
-                    break;
+                        Thread.currentThread().interrupt();
+
+                        break;
+                    }
                 }
             }
+
+        } finally {
+
+            running = false;
+            connected = false;
         }
-
-        System.out.println(
-                "Indexing message consumer stopped."
-        );
     }
 
-    private void consumeFromBroker() throws JMSException {
+    private void consumeFromBroker()
+            throws JMSException {
 
-        ActiveMQConnectionFactory connectionFactory =
+        ActiveMQConnectionFactory factory =
                 new ActiveMQConnectionFactory(brokerUrl);
 
-        RedeliveryPolicy redeliveryPolicy =
-                new RedeliveryPolicy();
+        RedeliveryPolicy policy = new RedeliveryPolicy();
 
-        redeliveryPolicy.setMaximumRedeliveries(3);
-        redeliveryPolicy.setInitialRedeliveryDelay(500);
-        redeliveryPolicy.setUseExponentialBackOff(true);
-        redeliveryPolicy.setBackOffMultiplier(2.0);
+        policy.setMaximumRedeliveries(3);
+        policy.setInitialRedeliveryDelay(500);
+        policy.setUseExponentialBackOff(true);
+        policy.setBackOffMultiplier(2.0);
 
-        connectionFactory.setRedeliveryPolicy(redeliveryPolicy);
+        factory.setRedeliveryPolicy(policy);
 
         Connection connection = null;
         Session session = null;
         MessageConsumer consumer = null;
+        MessageProducer eventProducer = null;
 
         try {
-            connection = connectionFactory.createConnection();
+
+            connection = factory.createConnection();
+
             activeConnection = connection;
+
+            connection.setExceptionListener(
+                    exception -> connected = false
+            );
 
             session = connection.createSession(
                     Session.SESSION_TRANSACTED
@@ -151,26 +213,37 @@ public final class IndexingMessageConsumer implements AutoCloseable {
                     session.createQueue(queueName)
             );
 
-            connection.start();
-
-            System.out.println(
-                    "Connected to ActiveMQ. Listening on "
-                            + queueName
+            eventProducer = session.createProducer(
+                    session.createQueue(eventsQueueName)
             );
 
-            while (running) {
+            eventProducer.setDeliveryMode(
+                    DeliveryMode.PERSISTENT
+            );
+
+            connection.start();
+
+            connected = true;
+
+            while (running && connected) {
 
                 Message message = consumer.receive(1000);
 
-                if (message == null) {
-                    continue;
-                }
+                if (message != null) {
 
-                processMessage(message, session);
+                    processMessage(
+                            message,
+                            session,
+                            eventProducer
+                    );
+                }
             }
 
         } finally {
 
+            connected = false;
+
+            closeQuietly(eventProducer);
             closeQuietly(consumer);
             closeQuietly(session);
             closeQuietly(connection);
@@ -181,175 +254,216 @@ public final class IndexingMessageConsumer implements AutoCloseable {
 
     private void processMessage(
             Message message,
-            Session session
-    ) {
+            Session session,
+            MessageProducer eventProducer
+    ) throws JMSException {
 
         if (!(message instanceof TextMessage textMessage)) {
 
-            System.err.println(
-                    "Ignoring non-text ActiveMQ message"
-            );
+            session.commit();
 
-            commitQuietly(session);
             return;
         }
 
         PipelineEvent event;
 
         try {
+
             event = gson.fromJson(
                     textMessage.getText(),
                     PipelineEvent.class
             );
 
-        } catch (JsonParseException | JMSException e) {
+        } catch (JsonParseException e) {
 
             System.err.println(
-                    "Could not read or parse ActiveMQ message: "
+                    "Invalid indexing message: "
                             + e.getMessage()
             );
 
-            rollbackQuietly(session);
+            session.rollback();
+
             return;
         }
 
         if (!isValidIndexingEvent(event)) {
 
-            System.err.println(
-                    "Ignoring message that is not a valid "
-                            + "INGESTION/INGESTED event"
-            );
+            session.commit();
 
-            commitQuietly(session);
             return;
         }
 
         try {
 
             System.out.println(
-                    "Received indexing task. Book ID: "
+                    "Processing book "
                             + event.bookId()
-                            + ", Task ID: "
+                            + ", task "
                             + event.taskId()
             );
-            System.out.println("Bundle URL received: " + event.bundleUrl());
 
-            boolean downloaded = bundleReceiver.receiveBook(
+            bundleReceiver.receiveBook(
                     event.bookId(),
                     event.bundleUrl()
             );
 
-            if (downloaded) {
-                System.out.println(
-                        "Book downloaded into local datalake: "
-                                + event.bookId()
-                );
-            } else {
-                System.out.println(
-                        "An identical local copy already exists: "
-                                + event.bookId()
-                );
-            }
-
-            indexingService.updateBook(event.bookId());
+            indexingService.updateBook(
+                    event.bookId()
+            );
 
             if (replicator != null) {
-                try {
-                    replicator.replicate(
-                            event.taskId(),
-                            event.bookId(),
-                            event.bundleUrl()
-                    );
 
-                } catch (InterruptedException e) {
-                    Thread.currentThread().interrupt();
-                    throw e;
-
-                } catch (IOException e) {
-                    throw new JMSException(
-                            "Could not replicate book "
-                                    + event.bookId()
-                                    + ": "
-                                    + e.getMessage()
-                    );
-                }
+                replicator.replicate(
+                        event.taskId(),
+                        event.bookId(),
+                        event.bundleUrl()
+                );
             }
+
+            int deliveryAttempt =
+                    message.propertyExists("JMSXDeliveryCount")
+                            ? message.getIntProperty(
+                            "JMSXDeliveryCount"
+                    )
+                            : 1;
+
+            publishIndexedEvent(
+                    session,
+                    eventProducer,
+                    event,
+                    deliveryAttempt
+            );
 
             session.commit();
 
             System.out.println(
-                    "Book indexed successfully: "
+                    "INDEXED event committed: book="
                             + event.bookId()
+                            + ", task="
+                            + event.taskId()
             );
 
         } catch (InterruptedException e) {
 
-            rollbackQuietly(session);
-
-            Thread.currentThread().interrupt();
             running = false;
+
+            try {
+
+                session.rollback();
+
+            } finally {
+
+                Thread.currentThread().interrupt();
+            }
 
         } catch (Exception e) {
 
             System.err.println(
-                    "Failed to process book "
+                    "Indexing failed for book "
                             + event.bookId()
                             + ": "
                             + e.getMessage()
             );
-            e.printStackTrace(System.err);
+            e.printStackTrace();
 
-            rollbackQuietly(session);
+            session.rollback();
         }
     }
 
-    private boolean isValidIndexingEvent(PipelineEvent event) {
+    private void publishIndexedEvent(
+            Session session,
+            MessageProducer producer,
+            PipelineEvent original,
+            int deliveryAttempt
+    ) throws JMSException {
+
+        PipelineEvent event = new PipelineEvent(
+                original.taskId(),
+                original.bookId(),
+                "INDEXING",
+                "INDEXED",
+                workerId,
+                nodeId,
+                deliveryAttempt,
+                original.headerSha256(),
+                original.bodySha256(),
+                original.bundleUrl(),
+                "Book indexed successfully",
+                System.currentTimeMillis()
+        );
+
+        TextMessage message = session.createTextMessage(
+                gson.toJson(event)
+        );
+
+        message.setJMSCorrelationID(
+                original.taskId()
+        );
+
+        producer.send(message);
+    }
+
+    private boolean isValidIndexingEvent(
+            PipelineEvent event
+    ) {
 
         return event != null
                 && event.taskId() != null
                 && !event.taskId().isBlank()
                 && event.bookId() > 0
-                && "INGESTION".equalsIgnoreCase(event.stage())
-                && "INGESTED".equalsIgnoreCase(event.status())
+                && "INGESTION".equalsIgnoreCase(
+                event.stage()
+        )
+                && "INGESTED".equalsIgnoreCase(
+                event.status()
+        )
                 && event.bundleUrl() != null
                 && !event.bundleUrl().isBlank();
     }
 
-    private void commitQuietly(Session session) {
+    private static String resolveHostname() {
+
         try {
-            session.commit();
-        } catch (JMSException e) {
-            System.err.println(
-                    "Could not commit ignored message: "
-                            + e.getMessage()
-            );
+
+            return InetAddress
+                    .getLocalHost()
+                    .getHostName();
+
+        } catch (Exception e) {
+
+            return "localhost";
         }
     }
 
-    private void rollbackQuietly(Session session) {
-        try {
-            session.rollback();
-            System.err.println(
-                    "Message rolled back. ActiveMQ may redeliver it."
-            );
-        } catch (JMSException e) {
-            System.err.println(
-                    "Could not roll back message: "
-                            + e.getMessage()
-            );
-        }
+    private static String env(
+            String name,
+            String defaultValue
+    ) {
+
+        String value = System.getenv(name);
+
+        return value == null || value.isBlank()
+                ? defaultValue
+                : value.strip();
     }
 
-    private void closeQuietly(AutoCloseable resource) {
+    private void closeQuietly(
+            AutoCloseable resource
+    ) {
+
         if (resource == null) {
+
             return;
         }
 
         try {
+
             resource.close();
+
         } catch (Exception e) {
+
             System.err.println(
-                    "Error closing ActiveMQ resource: "
+                    "Error closing JMS resource: "
                             + e.getMessage()
             );
         }
@@ -359,14 +473,15 @@ public final class IndexingMessageConsumer implements AutoCloseable {
     public synchronized void close() {
 
         running = false;
+        connected = false;
 
-        Connection connection = activeConnection;
+        if (activeConnection != null) {
 
-        if (connection != null) {
-            closeQuietly(connection);
+            closeQuietly(activeConnection);
         }
 
         if (consumerThread != null) {
+
             consumerThread.interrupt();
         }
     }

@@ -3,6 +3,13 @@
     <envs>
       <env name="DATALAKE_PATH" value="book_datalake" />
       <env name="DATAMART_PATH" value="book_datamart" />
+      <env name="CONSUL_ENABLED" value="false" />
+      <env name="INDEXING_PEER_URLS" value="" />
+      <env name="ACTIVEMQ_ENABLED" value="true" />
+      <env name="ACTIVEMQ_URL" value="tcp://localhost:61616" />
+      <env name="ACTIVEMQ_INDEXING_QUEUE" value="indexing.tasks" />
+      <env name="ACTIVEMQ_EVENTS_QUEUE" value="pipeline.events" />
+      <env name="INGESTION_BASE_URL" value="http://localhost:7001/" />
     </envs>
     <option name="MAIN_CLASS_NAME" value="com.mindsweeper.indexing.App" />
     <module name="indexing-service" />

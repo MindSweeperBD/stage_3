@@ -2,6 +2,9 @@ package com.mindsweeper.ingestion.messaging;
 
 import com.mindsweeper.ingestion.worker.WorkerContext;
 
+import java.util.Map;
+import java.util.Objects;
+
 public record ActiveMqConfig(
         String brokerUrl,
         String ingestionQueue,
@@ -17,39 +20,53 @@ public record ActiveMqConfig(
             WorkerContext workerContext,
             int port
     ) {
-        String brokerUrl = System.getenv().getOrDefault(
+        return from(System.getenv(), workerContext, port);
+    }
+
+    public static ActiveMqConfig from(
+            Map<String, String> env,
+            WorkerContext workerContext,
+            int port
+    ) {
+        Objects.requireNonNull(env);
+        Objects.requireNonNull(workerContext);
+
+        String brokerUrl = env.getOrDefault(
                 "ACTIVEMQ_URL",
                 "tcp://localhost:61616"
         );
-        String ingestionQueue = System.getenv().getOrDefault(
+        String ingestionQueue = env.getOrDefault(
                 "ACTIVEMQ_INGESTION_QUEUE",
                 "ingestion.tasks"
         );
-        String indexingQueue = System.getenv().getOrDefault(
+        String indexingQueue = env.getOrDefault(
                 "ACTIVEMQ_INDEXING_QUEUE",
                 "indexing.tasks"
         );
-        String eventsQueue = System.getenv().getOrDefault(
+        String eventsQueue = env.getOrDefault(
                 "ACTIVEMQ_EVENTS_QUEUE",
                 "pipeline.events"
         );
         int maxRedeliveries = Integer.parseInt(
-                System.getenv().getOrDefault("ACTIVEMQ_MAX_REDELIVERIES", "3")
+                env.getOrDefault("ACTIVEMQ_MAX_REDELIVERIES", "3")
         );
         long delayMs = Long.parseLong(
-                System.getenv().getOrDefault(
+                env.getOrDefault(
                         "ACTIVEMQ_REDELIVERY_DELAY_MS",
                         "500"
                 )
         );
-        String defaultPublicUrl =
-                "http://" + workerContext.nodeId() + ":" + port;
-        String publicUrl = System.getenv().getOrDefault(
-                "INGESTION_PUBLIC_URL",
-                defaultPublicUrl
-        );
+        String advertisedHost = env.get("INGESTION_ADVERTISE_HOST");
+        String defaultHost = (advertisedHost == null || advertisedHost.isBlank())
+                ? workerContext.nodeId()
+                : advertisedHost.strip();
+        String defaultPublicUrl = "http://" + defaultHost + ":" + port;
+        String rawPublicUrl = env.get("INGESTION_PUBLIC_URL");
+        String publicUrl = (rawPublicUrl == null || rawPublicUrl.isBlank())
+                ? defaultPublicUrl
+                : rawPublicUrl.strip();
         boolean enabled = Boolean.parseBoolean(
-                System.getenv().getOrDefault("ACTIVEMQ_ENABLED", "true")
+                env.getOrDefault("ACTIVEMQ_ENABLED", "true")
         );
 
         return new ActiveMqConfig(

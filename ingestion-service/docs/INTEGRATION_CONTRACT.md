@@ -160,7 +160,13 @@ Multiple replicated crawler instances across physical computers are supported th
 | `WORKER_ROLE` | `ingestion` | Initial role assigned to the worker. |
 | `WORKER_ENABLED` | `true` | Initial active state of the worker. |
 | `PEER_INGESTION_URLS` | *(empty)* | Comma-separated base URLs of peer crawler nodes. |
-| `INGESTION_PUBLIC_URL` | `http://<NODE_ID>:<INGESTION_PORT>` | Base URL advertised in ActiveMQ events for remote bundle access. |
+| `INGESTION_ADVERTISE_HOST` | `<NODE_ID>` | Host/IP advertised to Consul and used as default host for `INGESTION_PUBLIC_URL`. |
+| `INGESTION_PUBLIC_URL` | `http://<INGESTION_ADVERTISE_HOST>:<INGESTION_PORT>` | Base URL advertised in ActiveMQ events for remote bundle access. |
+| `CONSUL_ENABLED` | `false` | Enable automatic registration and deregistration with Consul. |
+| `CONSUL_REQUIRED` | `false` | Abort startup if Consul registration fails when `CONSUL_ENABLED=true`. |
+| `CONSUL_URL` / `CONSUL_HTTP_ADDR` | `http://127.0.0.1:8500` | Consul HTTP API address (`CONSUL_URL` takes precedence over `CONSUL_HTTP_ADDR`). |
+| `CONSUL_SERVICE_NAME` | `ingestion` | Service name registered in Consul (matches `CONTROL_INGESTION_SERVICE`). |
+| `CONSUL_HTTP_TOKEN` | *(empty)* | Optional ACL token sent in `X-Consul-Token` header. |
 | `ACTIVEMQ_URL` | `tcp://localhost:61616` | ActiveMQ 6.3.2 OpenWire broker URL. |
 | `ACTIVEMQ_ENABLED` | `true` | Enable or disable ActiveMQ background consumer at startup. |
 | `ACTIVEMQ_REQUIRED_FOR_READY` | `false` | Require active broker connection for `GET /ready` to return `200`. |

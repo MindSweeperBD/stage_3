@@ -3,8 +3,12 @@ package com.mindsweeper.ingestion;
 import com.google.gson.Gson;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
+import com.mindsweeper.ingestion.cluster.ConsulConfig;
+import com.mindsweeper.ingestion.cluster.ConsulRegistrar;
 import com.mindsweeper.ingestion.cluster.HttpPeerClient;
+import com.mindsweeper.ingestion.cluster.NoOpServiceRegistry;
 import com.mindsweeper.ingestion.cluster.PeerClient;
+import com.mindsweeper.ingestion.cluster.ServiceRegistry;
 import com.mindsweeper.ingestion.messaging.ActiveMqConfig;
 import com.mindsweeper.ingestion.messaging.ActiveMqTaskWorker;
 import com.mindsweeper.ingestion.messaging.MessagingGateway;
@@ -33,12 +37,14 @@ public class App {
 
     private final IngestionCoordinator coordinator;
     private final MessagingGateway messagingGateway;
+    private final ServiceRegistry serviceRegistry;
     private final boolean activemqRequired;
 
     public App(IngestionStore store, BookDownloader downloader) {
         this(
                 createDefaultCoordinator(store, downloader),
                 new NoOpMessagingGateway(),
+                new NoOpServiceRegistry(),
                 false
         );
     }
@@ -47,7 +53,7 @@ public class App {
             IngestionCoordinator coordinator,
             MessagingGateway messagingGateway
     ) {
-        this(coordinator, messagingGateway, false);
+        this(coordinator, messagingGateway, new NoOpServiceRegistry(), false);
     }
 
     public App(
@@ -55,8 +61,23 @@ public class App {
             MessagingGateway messagingGateway,
             boolean activemqRequired
     ) {
+        this(
+                coordinator,
+                messagingGateway,
+                new NoOpServiceRegistry(),
+                activemqRequired
+        );
+    }
+
+    public App(
+            IngestionCoordinator coordinator,
+            MessagingGateway messagingGateway,
+            ServiceRegistry serviceRegistry,
+            boolean activemqRequired
+    ) {
         this.coordinator = Objects.requireNonNull(coordinator);
         this.messagingGateway = Objects.requireNonNull(messagingGateway);
+        this.serviceRegistry = Objects.requireNonNull(serviceRegistry);
         this.activemqRequired = activemqRequired;
     }
 
@@ -106,7 +127,8 @@ public class App {
                         "role", workerContext.currentRole(),
                         "ingestion_active", workerContext.isIngestionActive(),
                         "activemq_connected", messagingGateway.isConnected(),
-                        "activemq_consuming", messagingGateway.isConsuming()
+                        "activemq_consuming", messagingGateway.isConsuming(),
+                        "consul_registered", serviceRegistry.isRegistered()
                 ))
         );
 
@@ -461,15 +483,44 @@ public class App {
                 System.getenv().getOrDefault("ACTIVEMQ_REQUIRED_FOR_READY", "false")
         );
 
+        ConsulConfig consulConfig = ConsulConfig.fromEnvironment(
+                workerContext,
+                port
+        );
+
+        ServiceRegistry serviceRegistry = new ConsulRegistrar(consulConfig);
+
         App service = new App(
                 coordinator,
                 activeMqWorker,
+                serviceRegistry,
                 requireBrokerForReadiness
         );
 
         Javalin server = service.createServer().start(port);
 
+        if (consulConfig.enabled()) {
+            try {
+                serviceRegistry.register();
+            } catch (Exception e) {
+                if (consulConfig.required()) {
+                    activeMqWorker.close();
+                    server.stop();
+                    throw new IllegalStateException(
+                            "Consul registration failed (" +
+                            consulConfig.baseUrl() + "): " + e.getMessage(),
+                            e
+                    );
+                }
+                System.err.println(
+                        "Consul agent not reachable at startup (" +
+                        consulConfig.baseUrl() + "): " + e.getMessage()
+                );
+            }
+        }
+
         Runtime.getRuntime().addShutdownHook(new Thread(() -> {
+            serviceRegistry.close();
             activeMqWorker.close();
             server.stop();
         }, "ingestion-shutdown"));

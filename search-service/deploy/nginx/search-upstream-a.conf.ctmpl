@@ -1,4 +1,4 @@
-upstream search_backends {
+upstream search_backends_a {
     least_conn;
     {{- range service "search-service-a|passing" }}
     server {{ .Address }}:{{ .Port }} max_fails=2 fail_timeout=5s;
@@ -24,7 +24,7 @@ server {
     }
 
     location = /search {
-        proxy_pass http://search_backends;
+        proxy_pass http://search_backends_a;
         proxy_http_version 1.1;
         proxy_set_header Connection "";
         proxy_set_header Host $host;
@@ -38,7 +38,7 @@ server {
     }
 
     location = /search/filters {
-        proxy_pass http://search_backends;
+        proxy_pass http://search_backends_a;
         proxy_http_version 1.1;
         proxy_set_header Connection "";
         proxy_set_header Host $host;
@@ -48,7 +48,7 @@ server {
     }
 
     location ^~ /books/ {
-        proxy_pass http://search_backends;
+        proxy_pass http://search_backends_a;
         proxy_http_version 1.1;
         proxy_set_header Connection "";
         proxy_set_header Host $host;

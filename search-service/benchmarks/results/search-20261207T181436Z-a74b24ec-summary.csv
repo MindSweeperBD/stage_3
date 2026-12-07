@@ -1,0 +1,2 @@
+run_id,architecture,url,query_set,threads,measurement_seconds,requests,successful_queries,errors,error_rate_percent,timeouts,throughput_success_qps,mean_latency_ms,p95_latency_ms,max_latency_ms,backend_distribution
+20261207T181436Z-a74b24ec,local,http://localhost:7003,"[""adventure"", ""mystery"", ""romance""]",8,60.056,36753,36753,0,0.0,0,611.982,12.856,25.342,1827.656,"{""192.168.56.1-search-b469cdb2-31a2-465c-b626-9571f1b5593e"": 36753}"

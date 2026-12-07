@@ -1,0 +1,2 @@
+run_id,architecture,url,query,expected_book_id,acknowledged_at_utc,visible_at_utc,freshness_ms,attempts,last_http_status,instance_id,worker_id,node_id,result,last_error
+20261207T181126Z-2be2c9ce,local,http://localhost:7003,adventure,1342,2026-12-07T18:11:26.259062+00:00,2026-12-07T18:11:26.503775+00:00,244.713,1,200,192.168.56.1-search-b469cdb2-31a2-465c-b626-9571f1b5593e,192.168.56.1,192.168.56.1,visible,

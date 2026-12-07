@@ -35,7 +35,7 @@ def main():
     parser.add_argument("--year", type=int)
     parser.add_argument("--architecture", default="unspecified")
     parser.add_argument("--run-id", default=datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ") + "-" + uuid.uuid4().hex[:8])
-    parser.add_argument("--output", default="benchmarks/results/index-freshness.csv")
+    parser.add_argument("--output", default="../benchmarks/results/index-freshness.csv")
     args = parser.parse_args()
 
     if args.expected_book_id <= 0 or args.timeout <= 0 or args.request_timeout <= 0 or args.poll_interval <= 0:

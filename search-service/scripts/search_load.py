@@ -120,7 +120,7 @@ def main():
     parser.add_argument("--expected-total", type=int)
     parser.add_argument("--architecture", default="unspecified")
     parser.add_argument("--run-id", default=datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ") + "-" + uuid.uuid4().hex[:8])
-    parser.add_argument("--output-dir", default="benchmarks/results")
+    parser.add_argument("--output-dir", default="../benchmarks/results")
     args = parser.parse_args()
 
     if args.threads < 1 or args.warmup < 0 or args.duration <= 0 or args.timeout <= 0:

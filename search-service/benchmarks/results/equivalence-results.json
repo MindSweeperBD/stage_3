@@ -1,6 +1,6 @@
 {
-  "local_url": "http://localhost:7003",
-  "distributed_url": "http://localhost:7003",
+  "local_url": "http://localhost:8081",
+  "distributed_url": "http://localhost:8082",
   "all_equivalent": true,
   "queries": [
     {

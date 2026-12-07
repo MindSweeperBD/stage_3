@@ -8,7 +8,7 @@ $ErrorActionPreference = "Stop"
 $Project = (Resolve-Path (Join-Path $PSScriptRoot "..")).Path
 $Deploy = Join-Path $Project "deploy"
 $ScriptDir = $PSScriptRoot
-$PidFile = Join-Path $ScriptDir "local-search-processes.json"
+$PidFile = Join-Path $Project "benchmarks\results\local-search-processes.json"
 $LogDir = Join-Path $Project "benchmarks\local-logs"
 
 function Read-EnvFile([string]$Path) {

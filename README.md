@@ -421,9 +421,9 @@ Complete this table with the actual laboratory deployment. Do not leave example 
 
 | Physical host | Node ID | Worker ID | Running service instances | Executed tasks / request IDs |
 |---|---|---|---|---|
-| `<host-1>` | `<node-id>` | `<worker-id>` | Ingestion (7001), Indexing (7002), Search (7003) | `<task/request IDs>` |
-| `<host-2>` | `<node-id>` | `<worker-id>` | Ingestion (7001), Indexing (7002), Search (7003) | `<task/request IDs>` |
-| `<host-3>` | `<node-id>` | `<worker-id>` | Ingestion (7001), Indexing (7002), Search (7003) | `<task/request IDs>` |
+| `Node-1` | `10.22.146.85` | `<worker-id>` | Ingestion (7001), Indexing (7002), Search (7003) | `<task/request IDs>` |
+| `Node-2` | `10.22.146.84` | `<worker-id>` | Ingestion (7001), Indexing (7002), Search (7003) | `<task/request IDs>` |
+| `Node-3` | `10.22.146.82` | `<worker-id>` | Ingestion (7001), Indexing (7002), Search (7003) | `<task/request IDs>` |
 
 For the node-by-task matrix required by the assignment, link each ingestion, indexing, and search operation to the task/request ID and the physical node that performed it. Identify ActiveMQ, Consul, Nginx, and other supporting infrastructure separately from application workers.
 

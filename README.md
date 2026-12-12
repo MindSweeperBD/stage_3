@@ -421,9 +421,9 @@ Complete this table with the actual laboratory deployment. Do not leave example 
 
 | Physical host | Node ID | Worker ID | Running service instances | Executed tasks / request IDs |
 |---|---|---|---|---|
-| `Node-1` | `10.22.146.85` | `<worker-id>` | Ingestion (7001), Indexing (7002), Search (7003) | `<task/request IDs>` |
-| `Node-2` | `10.22.146.84` | `<worker-id>` | Ingestion (7001), Indexing (7002), Search (7003) | `<task/request IDs>` |
-| `Node-3` | `10.22.146.82` | `<worker-id>` | Ingestion (7001), Indexing (7002), Search (7003) | `<task/request IDs>` |
+| 10.22.146.85 | node-1 | control-1, search-b-1, ingestion-1 | Control (7004), Ingestion (7001), Search B (search-b-1, HTTP 7006 / Hazelcast 5701). Infrastructure: Consul (8500), ActiveMQ (61616), Nginx (8081/8082) | POST /process/3001 (taskId: ccd10c9a-e4c0-41b6-8fd7-eab100b2c091, VERIFIED), POST /process/3002 (taskId: 12740f30-6811-488c-aeed-2518f74a4c0d, retry limit 3), POST /process/3003 (taskId: b31139dd-7467-43e1-b92a-397440ad88d7) |
+| 10.22.146.84 | node-2 | indexing-2, search-2, search-b-2 | Indexing (indexing-2, 7002), Search A (search-a-2, 7003), Search B (search-b-2, HTTP 7006 / Hazelcast 5701) | GET /books/3001 (X-Request-ID: 1b6278a1-e04d-43f7-9f2c-b39866274377, 200 OK), GET /books/3002 (X-Request-ID: 90b4d739-3a8d-4996-bd58-f82bcdce13f4, 404), GET /books/3003 (200 OK) |
+| 10.22.146.82 | node-3 | ingestion-3, search-3, search-b-3 | Ingestion (ingestion-3, 7001), Search A (search-a-3, 7003), Search B (search-b-3, HTTP 7006 / Hazelcast 5701) | GET /search?q=love via :8081 (X-Request-ID: 416e48b3f8701668919650f3f15c9e62, book 1342), GET /books/3011 (X-Request-ID: 159c3ee653f32b430805638311b6cf1d), GET /books/3012 (X-Request-ID: 610768299fd04085f16bcb27f7fe786c) |
 
 For the node-by-task matrix required by the assignment, link each ingestion, indexing, and search operation to the task/request ID and the physical node that performed it. Identify ActiveMQ, Consul, Nginx, and other supporting infrastructure separately from application workers.
 
